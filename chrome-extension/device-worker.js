@@ -152,7 +152,7 @@ async function addStaffCart(message,sender){
      before=await checkOfficialCart(cartTab,id,item,null,quantity);
      if(before===null)return {status:'NOT_SUBMITTED',reason:'도매 장바구니의 기존 상품 수량을 확인하지 못했습니다.'};
     }
-    await chrome.scripting.executeScript({target:{tabId},files:['portal-cart.js']});
+    await chrome.scripting.executeScript({target:{tabId},files:['product-core.js','portal-cart.js']});
     if(id==='SEHWA'||id==='HMP'){
      // These portals can display a native acknowledgement after adding a line.
      // Let staff handle it in the actual portal. Never close an unknown dialog.

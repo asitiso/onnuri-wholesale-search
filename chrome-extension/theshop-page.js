@@ -50,7 +50,7 @@ async function readTheShopResults(query, request, deadline) {
       const title=text(part(option.closest('[class*="item_inner__"]'),'item_title')?.querySelector('strong'));
       return title && normalized(request.context?.name||query).startsWith(normalized(title));
     });
-    const first=narrow?.length===1?narrow[0]:named?.length===1?named[0]:previous;
+    const first=narrow?.length===1?narrow[0]:named?.length===1?named[0]:previous||(!wanted&&options.length===1?options[0]:null);
     if(!first || (wanted && !narrow.includes(first)))return fail('FETCH_FAILED');
     const optionTitle=option=>text(part(option.closest('[class*="item_inner__"]'),'item_title')?.querySelector('strong'));
     const choiceKey=option=>normalized(optionTitle(option))+'|'+normalized(text(part(option,'item_name')));
@@ -75,7 +75,7 @@ async function readTheShopResults(query, request, deadline) {
       if(!alreadyActive)target.click();
       const group=target.closest('[class*="item_inner__"]');
       const targetName=text(part(group,'item_title')?.querySelector('strong'));
-      const targetOption=text(part(target,'item_name'));
+      const targetOption=text(part(target,'item_name')),listCodes=(group?.innerText||'').split(/\s+/).filter(token=>/^\d{9}$/.test(token));
       if(!targetName||!targetOption)return fail('FETCH_FAILED');
       progress('OFFER');
       const until=collected.length?Math.min(deadline-250,Date.now()+3000):deadline;
@@ -85,12 +85,16 @@ async function readTheShopResults(query, request, deadline) {
         const data=new Map([...(view?.querySelectorAll('dt')||[])].map(dt=>[text(dt),text(dt.nextElementSibling)]));
         const titles=all(document,'search-product_tit_box').map(e=>e.querySelector('h2')).filter(vis);
         const name=titles.length===1?text(titles[0]):'',pack=data.get('단위'),manufacturer=data.get('제조사'),code=data.get('보험코드');
-        const identity=value=>value.normalize('NFKC').toLowerCase().replace(/밀리그[램람]/g,'mg').replace(/\s+/g,'');
+        const identity=normalized;
         const offers=getOffers(), rows=[];
         const packAtEnd=pack && (identity(targetOption).endsWith(identity(pack))||
           identity(targetOption).replace(/\([^()]*\)$/,'').endsWith(identity(pack)));
+        const spec=data.get('규격');
+        const namedDetail=name&&identity(targetName)===identity(name);
+        const separateDose=byCode&&code===query&&listCodes.length===1&&listCodes[0]===query&&name&&spec&&pack&&
+          identity(targetName)===identity(name+spec)&&identity(targetOption)===identity(spec+pack);
         if(offers[0]!==oldOffer||offerSignature()!==oldSignature)changedOffers=true;
-        if(active()===target && identity(targetName)===identity(name) && packAtEnd && manufacturer && (!byCode||code===query) &&
+        if(active()===target && (namedDetail||separateDose) && packAtEnd && manufacturer && (!byCode||code===query) &&
             offers.length && changedOffers){
           for(const offer of offers){
             const seller=text(part(offer,'search-product-item_tit'));
@@ -100,11 +104,11 @@ async function readTheShopResults(query, request, deadline) {
             const sold=/^(?:일시\s*)?품절$/.test(stockText);
             const control=offer.querySelector('[aria-label="담기"]')?.closest('button'),qty=offer.querySelector('input[type=text]');
             const enabled=n=>vis(n)&&!n.disabled&&n.getAttribute('aria-disabled')!=='true';
-            const canAdd=/^[\d,]+$/.test(stockText)&&Number(stockText.replaceAll(',',''))>0&&enabled(control)&&enabled(qty)&&!qty.readOnly;
+            const canAdd=ProductCore.shopStock(stockText)>0&&enabled(control)&&enabled(qty)&&!qty.readOnly;
             if(!seller)continue;
             // The vendor name belongs to this offer; the cart control is inspected only.
             const terms=text(offer),numberOf=pattern=>Number(terms.match(pattern)?.[1]?.replaceAll(',',''))||1;
-            rows.push({name,pack,manufacturer,seller,price,price_unit:'PACK',min_order:numberOf(/최소\s*([\d,]+)\s*개/),order_step:numberOf(/주문단위\s*([\d,]+)\s*개/),insurance_code:/^\d{9}$/.test(code||'')?code:'',
+            rows.push({name:targetName,pack,manufacturer,seller,price,price_unit:'PACK',min_order:numberOf(/최소\s*([\d,]+)\s*개/),order_step:numberOf(/주문단위\s*([\d,]+)\s*개/),insurance_code:/^\d{9}$/.test(code||'')?code:'',
               orderable:canAdd?true:null,cart_ready:canAdd,explicit_sold_out:sold,
               evidence:{fresh_list:true,source_consistent:true,detail_confirmed:true}});
           }

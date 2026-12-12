@@ -1,6 +1,8 @@
 (function(root){
  'use strict';
- const normalize=s=>String(s??'').normalize('NFKC').toLowerCase().replace(/밀리그[램람]/g,'mg').replace(/마이크로그램/g,'mcg').replace(/밀리리터/g,'ml').replace(/[\s()_·,]/g,'');
+ const spelling=s=>s.replace(/(?:캅셀|캡셀|캅슐)/g,'캡슐').replace(/밀리그[램람]/g,'mg').replace(/마이크로그[램람]|[μµ]g/g,'mcg').replace(/밀리리터/g,'ml')
+  .replace(/((?:\d+(?:\.\d+)?\/)+\d+(?:\.\d+)?)(mcg|mg|g)(?![a-z])/g,(_,amounts,u)=>amounts.split('/').map(n=>n+u).join('/'));
+ const normalize=s=>spelling(String(s??'').normalize('NFKC').toLowerCase()).replace(/[\s()_·,]/g,'');
  function product(row,type,id){
   const name=String(row.name??'').trim(), n=normalize(name);
   const strengths=[...n.matchAll(/\d+(?:\.\d+)?(?:mcg|mg|g|%)(?:\/\d+(?:\.\d+)?(?:ml|g))?/g)].map(m=>m[0]);
@@ -16,22 +18,40 @@
  function search(products,query){const q=normalize(query);if(!q)return [];
   // Numeric codes remain exact. Candidate filtering never changes price matching.
   if(/^\d+$/.test(q))return products.filter(p=>p.code===q).slice(0,40).map(product=>({product,rank:0,suggestion:false}));
-  const parts=String(query).normalize('NFKC').trim().split(/\s+/).map(normalize),terms=[];
+  const parts=String(query).normalize('NFKC').trim().split(/\s+/).flatMap(word=>normalize(word).split(/(?<=[가-힣a-z])(?=\d+(?:\.\d+)?(?:\/\d|mcg|mg|ml|g|%|캡슐|정|포|병|매))/i)),terms=[];
   for(let i=0;i<parts.length;i++){let term=parts[i];if(/^\d+(?:\.\d+)?$/.test(term)&&/^(?:mcg|mg|g|ml|%|캡슐|정|포|병|매)$/.test(parts[i+1]||''))term+=parts[++i];terms.push(term);}
   const numeric=/^(\d+(?:\.\d+)?)(mcg|mg|g|ml|%|캡슐|정|포|병|매)?$/;
-  function contains(p,term){const wanted=term.match(numeric);if(!wanted){
+  function contains(name,term){const wanted=term.match(numeric);if(!wanted){
+   if(/^\d+(?:\.\d+)?(?:\/\d+(?:\.\d+)?)+$/.test(term)){
+    const groups=name.match(/\d+(?:\.\d+)?(?:(?:mcg|mg|g)?\/\d+(?:\.\d+)?)+/g)||[];
+    return groups.some(group=>group.replace(/mcg|mg|g/g,'')===term);
+   }
    // A slash strength such as 5mg/10mg must not occur inside 15mg/10mg.
-   for(let i=p.normalized.indexOf(term);i!==-1;i=p.normalized.indexOf(term,i+1))
-    if((!/^\d/.test(term)||!/[\d.]/.test(p.normalized[i-1]||''))&&(!/\d$/.test(term)||!/[\d.]/.test(p.normalized[i+term.length]||'')))return true;
+   for(let i=name.indexOf(term);i!==-1;i=name.indexOf(term,i+1))
+    if((!/^\d/.test(term)||!/[\d.]/.test(name[i-1]||''))&&(!/\d$/.test(term)||!/[\d.]/.test(name[i+term.length]||'')))return true;
    return false;}
-   return [...p.normalized.matchAll(/(\d+(?:\.\d+)?)(mcg|mg|ml|g|%|캡슐|정|포|병|매)?/g)].some(m=>Number(m[1])===Number(wanted[1])&&(!wanted[2]||m[2]===wanted[2]));}
+   return [...name.matchAll(/(\d+(?:\.\d+)?)(mcg|mg|ml|g|%|캡슐|정|포|병|매)?/g)].some(m=>Number(m[1])===Number(wanted[1])&&(!wanted[2]||m[2]===wanted[2]));}
   const constrained=terms.some(t=>numeric.test(t)||/^\d/.test(t)),direct=[];
-  for(const p of products){if(!terms.every(t=>contains(p,t)))continue;let rank=p.normalized===q?1:p.normalized.startsWith(q)?2:p.normalized.includes(q)?3:4;direct.push({product:p,rank,suggestion:false});}
+  for(const p of products){const name=p.type==='DISPENSE'&&p.name.includes('_')?normalize(p.name.split('_')[0]):spelling(p.normalized);
+   if(q!==p.normalized&&!terms.every(t=>contains(name,t)))continue;
+   let rank=q===p.normalized||name===q?1:name.startsWith(q)?2:name.includes(q)?3:4;
+   direct.push({product:p,rank,suggestion:false});
+  }
   if(direct.length)return direct.sort((a,b)=>a.rank-b.rank||a.product.name.localeCompare(b.product.name,'ko')).slice(0,40);
   if(q.length<3||constrained)return [];
-  return products.map(p=>({product:p,rank:distance(q,p.base.slice(0,q.length)),suggestion:true})).filter(r=>r.rank<=1).sort((a,b)=>a.rank-b.rank).slice(0,12);
+  return products.map(p=>({product:p,rank:distance(q,spelling(p.base).slice(0,q.length)),suggestion:true})).filter(r=>r.rank<=1).sort((a,b)=>a.rank-b.rank).slice(0,12);
  }
- function match(a,b){if(!a||!b||a.type!==b.type||!a.base||a.base!==b.base||a.strength!==b.strength)return 'REVIEW';if(a.manufacturer&&b.manufacturer&&normalize(a.manufacturer)!==normalize(b.manufacturer))return 'REVIEW';if(a.type==='DISPENSE')return a.code&&a.code===b.code?'EXACT':'REVIEW';return a.pack&&b.pack&&a.pack.quantity===b.pack.quantity&&a.pack.unit===b.pack.unit?'EXACT':'REVIEW';}
+ function match(a,b){
+  if(!a||!b||a.type!==b.type)return 'REVIEW';
+  if(a.type==='DISPENSE'&&/^\d{9}$/.test(a.code)){
+   const core=root.ProductCore||(typeof module!=='undefined'&&require('../chrome-extension/product-core.js'));
+   return core?.dispenseIdentity({context:a},{raw_name:b.name,code_fields:{insurance_code:b.code}})?'EXACT':'REVIEW';
+  }
+  if(!a.base||a.base!==b.base||a.strength!==b.strength)return 'REVIEW';
+  if(a.manufacturer&&b.manufacturer&&normalize(a.manufacturer)!==normalize(b.manufacturer))return 'REVIEW';
+  if(a.type==='DISPENSE')return a.code&&a.code===b.code?'EXACT':'REVIEW';
+  return a.pack&&b.pack&&a.pack.quantity===b.pack.quantity&&a.pack.unit===b.pack.unit?'EXACT':'REVIEW';
+ }
  function eligible(r){return r.status==='AVAILABLE'&&r.match_grade==='EXACT'&&Number.isFinite(r.price)&&r.price>0;}
  function minimum(type,rows){if(type!=='SALE')return null;const r=rows.filter(eligible);if(!r.length||r.some(x=>!x.price_basis||x.price_basis==='UNKNOWN')||new Set(r.map(x=>x.price_basis)).size!==1)return null;return Math.min(...r.map(x=>x.price));}
  const api={normalize,product,search,match,minimum,eligible};if(typeof module!=='undefined')module.exports=api;else root.Engine=api;

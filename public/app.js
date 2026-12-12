@@ -67,7 +67,7 @@ function closeStreams(){
  state.streams=[];
  liveTiming=$('mode').value==='live'?{start:monotonicNow(),first:null,last:null}:null;
 }
-function select(p){state.selected=p;const request=Core.fromProduct(p,{client_id:state.client,attempt:crypto.randomUUID()});recent=[p.id,...recent.filter(id=>id!==p.id)].slice(0,20);try{localStorage.setItem('wholesale-recent',JSON.stringify(recent));}catch{}showRecent();begin(request);}
+function select(p){state.selected=p;const request=Core.fromProduct(p,{client_id:state.client,attempt:crypto.randomUUID()});recent=[p.id,...recent.filter(id=>id!==p.id)].slice(0,20);try{localStorage.setItem('wholesale-recent',JSON.stringify(recent));}catch{}showRecent();begin(request);notice();}
 function searchInput(){
  const query=$('query').value.trim();if(!query)return;
  try{
@@ -103,17 +103,31 @@ function connect(request,supplier){
 }
 function candidateBox(r){const box=element('details',undefined,'supplier-candidates');box.open=state.expanded.has(r.wholesale_id);box.ontoggle=()=>{if(box.isConnected){if(box.open)state.expanded.add(r.wholesale_id);else state.expanded.delete(r.wholesale_id);}};const count=r.candidates.length,summary=element('summary',`${count}개 후보${Number.isInteger(r.total_count)?' / 전체 '+r.total_count+'개':''}${r.has_more||r.source_complete===false?' · 일부 결과 · 검색어/포장으로 좁혀 주세요':''}`);box.append(summary);const list=element('div');const shown=state.shown.get(r.wholesale_id)||20;
  for(const c of r.candidates.slice(0,shown)){const row=element('div',undefined,'supplier-candidate');row.append(element('strong',c.raw_name),element('span',[c.raw_manufacturer,c.raw_pack,c.seller,c.code_fields?.insurance_code].filter(Boolean).join(' · '),'candidate-meta'));const price=Number.isFinite(c.price)?c.price.toLocaleString('ko-KR')+'원'+(c.price_unit==='PACK'?' / '+(c.raw_pack||'포장'):c.price_unit==='MINIMUM'?' / 최소단위':' · 가격단위 확인 필요'):'상세 가격 미확인';const available=c.explicit_sold_out?'품절':c.orderable===true?'주문 가능':'미확인';row.append(element('span',available+(c.cart_ready?' · 담기 가능':'')),element('span',price,'candidate-price'));
-  const discoveredCode=state.request.kind==='DISPENSE'&&!/^\d{9}$/.test(state.request.context?.code||state.request.query_text)&&c.evidence?.fresh_list&&/^\d{9}$/.test(c.code_fields?.insurance_code)?c.code_fields.insurance_code:null;
-  const verify=element('button',discoveredCode?'이 보험코드로 8곳 조회':Number.isFinite(c.price)?'이 상품 확인':'상세 가격 확인');
-  verify.onclick=()=>{
-   if(discoveredCode){
+  const dispensing=state.request.kind==='DISPENSE';
+  const discoveredCode=state.request.kind!=='SALE'&&!/^\d{9}$/.test(state.request.context?.code||state.request.query_text)&&c.evidence?.fresh_list&&c.evidence.source_consistent&&/^\d{9}$/.test(c.code_fields?.insurance_code)?c.code_fields.insurance_code:null;
+  if(discoveredCode){
+   const byCode=element('button','이 보험코드로 8곳 조회');
+   byCode.onclick=()=>{
     const context={...state.request.context,name:c.raw_name,code:discoveredCode};
     state.selected={...state.selected,type:'DISPENSE',name:c.raw_name,code:discoveredCode};
-    begin(Core.normalizeRequest({...state.request,query_text:discoveredCode,context,attempt:crypto.randomUUID(),candidate_filter:undefined}));return;
-   }
-   retry(r.wholesale_id,{supplier:r.wholesale_id,...(c.source_id?{source_id:c.source_id,...(r.wholesale_id==='HMP'&&c.seller?{row_fingerprint:c.row_fingerprint}:{})}:{row_fingerprint:c.row_fingerprint})});
-  };
-  row.append(verify);if(c.package?.quantity&&c.package.unit){const pack=element('button',packLabel(c.package)+'로 좁히기');pack.onclick=()=>{const {quantity,unit,content}=c.package;begin(Core.normalizeRequest({...state.request,attempt:crypto.randomUUID(),candidate_filter:undefined,package_filter:{quantity,unit,...(content?{content}:{})}}));};row.append(pack);}list.append(row);}
+    begin(Core.normalizeRequest({...state.request,kind:'DISPENSE',query_text:discoveredCode,context,attempt:crypto.randomUUID(),candidate_filter:undefined}));
+   };
+   row.append(byCode);
+  }
+  if(!dispensing||!discoveredCode){
+   const verify=element('button',Number.isFinite(c.price)?'이 상품 확인':'상세 가격 확인');
+   verify.onclick=()=>retry(r.wholesale_id,{supplier:r.wholesale_id,...(c.source_id?{source_id:c.source_id,...(r.wholesale_id==='HMP'&&c.seller?{row_fingerprint:c.row_fingerprint}:{})}:{row_fingerprint:c.row_fingerprint})});
+   row.append(verify);
+  }
+  if(c.package?.quantity&&c.package.unit){
+   const pack=element('button',dispensing?c.raw_pack+' 포장 보기':packLabel(c.package)+'로 좁히기');
+   pack.onclick=()=>{
+    const {quantity,unit,content}=c.package;
+    begin(Core.normalizeRequest({...state.request,attempt:crypto.randomUUID(),candidate_filter:undefined,package_filter:{quantity,unit,...(!dispensing&&content?{content}:{})}}));
+   };
+   row.append(pack);
+  }
+  list.append(row);}
  box.append(list);if(count>shown){const more=element('button','후보 20개 더 보기');more.onclick=()=>{state.shown.set(r.wholesale_id,shown+20);render();};box.append(more);}return box;
 }
 function siteAction(supplier, result) {
@@ -271,17 +285,17 @@ function notice(){
   if(on.length<8)box.append(connectionLink());
  }).catch(()=>{if(version===noticeVersion && $('mode').value==='live')box.textContent='연결 상태 미확인 · 도매별 결과를 확인하세요.';});
 }
-function requestShopPack(request){
+function requestSupplierDetail(supplier,request){
  return new Promise(resolve=>{
   const finish=value=>{clearTimeout(timer);document.removeEventListener('onnuri-result',receive);resolve(value);};
   const receive=event=>{
    let reply;try{reply=JSON.parse(event.detail);}catch{return;}
-   if(reply.supplier==='THESHOP'&&reply.attempt===request.attempt)finish(reply.result);
+   if(reply.supplier===supplier&&reply.attempt===request.attempt)finish(reply.result);
   };
   const timer=setTimeout(()=>finish(null),13000);
   document.addEventListener('onnuri-result',receive);
   state.streams.push({close:()=>finish(null)});
-  document.dispatchEvent(new CustomEvent('onnuri-search',{detail:JSON.stringify({supplier:'THESHOP',request})}));
+  document.dispatchEvent(new CustomEvent('onnuri-search',{detail:JSON.stringify({supplier,request})}));
  });
 }
 // In 0.9.0/1 TheShop fails on an unfiltered insurance-code lookup before
@@ -304,7 +318,7 @@ async function recoverShopPackages(request,original){
   const next=[...hints].find(([key])=>!seen.has(key));
   if(next&&seen.size<4){
    const [key,pack]=next;seen.add(key);
-   const subset=await requestShopPack(Core.normalizeRequest({...request,attempt:crypto.randomUUID(),package_filter:pack}));
+   const subset=await requestSupplierDetail('THESHOP',Core.normalizeRequest({...request,attempt:crypto.randomUUID(),package_filter:pack}));
    if(!current())return original;
    if(subset&&['MATCH_REVIEW','AVAILABLE','PRICE_ONLY','SOLD_OUT'].includes(subset.status))candidates.push(...(subset.candidates||[]));
    else if(!subset||['LOGIN_REQUIRED','TIMEOUT','CANCELLED'].includes(subset.status))return candidates.length?partial():subset||original;
@@ -315,6 +329,23 @@ async function recoverShopPackages(request,original){
  }
  return candidates.length?partial():original;
  function partial(){return {status:'MATCH_REVIEW',source_complete:false,has_more:true,candidates};}
+}
+async function completeHmpPacks(request,initial){
+ if(!/^\d{9}$/.test(request.query_text))return initial;
+ const rows=[...initial.candidates],packs=new Set(rows.filter(c=>c.code_fields?.insurance_code===request.query_text&&c.evidence?.detail_confirmed).map(c=>c.raw_pack));
+ const remaining=rows.filter(c=>c.source_id&&c.raw_pack&&!packs.has(c.raw_pack)&&!c.evidence?.detail_confirmed);
+ let reads=0;
+ for(const c of remaining){
+  if(reads===3||state.attempts.get('HMP')!==request.attempt)break;
+  if(packs.has(c.raw_pack))continue;
+  reads++;
+  const more=await requestSupplierDetail('HMP',Core.normalizeRequest({...request,attempt:crypto.randomUUID(),candidate_filter:{supplier:'HMP',source_id:c.source_id}}));
+  const verified=more?.candidates?.filter(row=>row.source_id===c.source_id&&row.raw_pack===c.raw_pack&&
+   row.code_fields?.insurance_code===request.query_text&&row.evidence?.detail_confirmed&&row.evidence.fresh_list&&row.evidence.source_consistent)||[];
+  if(!verified.length)continue;
+  packs.add(c.raw_pack);rows.splice(rows.indexOf(c),1,...verified);
+ }
+ return {...initial,candidates:rows};
 }
 document.addEventListener?.('onnuri-result',async event=>{
  if(!hosted)return;
@@ -328,6 +359,11 @@ document.addEventListener?.('onnuri-result',async event=>{
  let incoming=value.result;
  if(s.id==='THESHOP'&&request?.kind==='DISPENSE'&&!request.package_filter&&!request.candidate_filter&&incoming.status==='FETCH_FAILED'&&extensionAtLeast(9,0)&&!extensionAtLeast(9,2)){
   incoming=await recoverShopPackages(request,incoming);
+  if(state.attempts.get(s.id)!==value.attempt||state.results.get(s.id)?.status!=='LOADING')return;
+ }
+ if(s.id==='HMP'&&request?.kind==='DISPENSE'&&!request.package_filter&&!request.candidate_filter&&incoming.candidates?.length&&
+    ['AVAILABLE','MATCH_REVIEW','PRICE_ONLY','SOLD_OUT'].includes(incoming.status)&&extensionAtLeast(9,0)&&!extensionAtLeast(9,2)){
+  incoming=await completeHmpPacks(request,incoming);
   if(state.attempts.get(s.id)!==value.attempt||state.results.get(s.id)?.status!=='LOADING')return;
  }
  const result=request?.kind==='DISPENSE'&&!Array.isArray(incoming.package_offers)?Core.dispenseResult(request,s.id,incoming):incoming;
@@ -344,7 +380,7 @@ document.addEventListener?.('onnuri-cart-message',event=>{
 });
 function setupControls(){
  const ready=installed();
- $('install-steps').hidden=ready&&extensionAtLeast(9,2);
+ $('install-steps').hidden=ready&&extensionAtLeast(9,3);
  $('device-connect').hidden=!ready;$('device-accounts').hidden=!ready;
 }
 setupControls();
@@ -360,7 +396,7 @@ document.addEventListener?.('onnuri-channel',event=>{
  const wasOnline=Object.values(pcChannels).includes('CHROME_CONNECTED');
  pcChannels=value.channels;setupControls();
  const onlineCount=Object.values(pcChannels).filter(x=>x==='CHROME_CONNECTED').length;
- $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,2)?' · 최신 확장 0.9.2에서 도매별 포장 조회를 지원합니다.':'');
+ $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,3)?' · 확장 0.9.3에서 도매의 포장과 사용기한 표기를 더 정확하게 확인합니다.':'');
  if(hosted)$('device-connect').textContent=value.enabled?(onlineCount===8?'연결 다시 확인':'남은 '+(8-onlineCount)+'곳 접근 허용'):'8개 도매 연결';
  if(hosted&&setupArmed&&!value.enabled){document.dispatchEvent(new Event('onnuri-resume-install'));return;}
  if(value.enabled&&onlineCount)armSetup(false);

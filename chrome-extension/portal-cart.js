@@ -72,10 +72,13 @@ var PortalCart=(()=>{
    field=pane.querySelector('#stockInputBox');button=pane.querySelector('#shoppitnCartBtn');if(!norm(button?.textContent).includes('장바구니담기'))return null;
   }else if(id==='THESHOP'){
    const facts=new Map(all(part(document,'search-product_txt_box'),'dt').map(dt=>[tx(dt),tx(dt.nextElementSibling)]));
-   if(!same(tx(part(document,'search-product_tit_box')?.querySelector('h2')),t.name)||!same(facts.get('단위'),t.pack)||!same(facts.get('제조사'),t.manufacturer))return null;
+   const name=tx(part(document,'search-product_tit_box')?.querySelector('h2')),spec=facts.get('규격');
+   const drugCode=t.insurance_code&&t.insurance_code===facts.get('보험코드');
+   if(t.insurance_code&&!drugCode||!same(facts.get('단위'),t.pack)||!same(facts.get('제조사'),t.manufacturer))return null;
+   if(!same(name,t.name)&&!(drugCode&&name&&spec&&same(name+spec,t.name)))return null;
    row=only(all(document,'[class*="search-product-item_pro_opt__"]').filter(o=>enabled(o)&&same(tx(part(o,'search-product-item_tit')),t.seller)));
    if(!row)return null;
-   price=money(tx(part(part(row,'search-product-item_price_box'),'search-product-item_won')));stock=money(tx(part(row,'search-product-item_inventory')));
+   price=money(tx(part(part(row,'search-product-item_price_box'),'search-product-item_won')));stock=ProductCore.shopStock(tx(part(row,'search-product-item_inventory')));
    field=row.querySelector('input[type=text]');button=row.querySelector('[aria-label="담기"]')?.closest('button');
    const terms=tx(row),min=Number(terms.match(/최소\s*([\d,]+)\s*개/)?.[1]?.replaceAll(',',''))||1,step=Number(terms.match(/주문단위\s*([\d,]+)\s*개/)?.[1]?.replaceAll(',',''))||1;
    if(min!==(t.min_order||1)||step!==(t.order_step||1))return null;

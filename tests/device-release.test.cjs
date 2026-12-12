@@ -171,6 +171,67 @@ test('공개 PMIT 전체에서 유효한 조제 보험코드를 보존하고 코
  }
 });
 
+test('다른 약의 캅셀·캡슐, 제형 생략, 복합 함량 표기와 보험코드를 같은 검색 규칙으로 처리한다',()=>{
+ const engine=require('../public/engine.js'),catalog=require('../catalog/public.json').products;
+ for(const [name,code] of [['데파코트스프링클캡슐','644200100'],['가스모틴5mg','641600030'],['크레스토5mg','650700540'],['로수젯 10mg/5mg','643507280'],['로수젯10/5','643507280'],['아모잘탄5/50mg','643504680']]){
+  assert.deepEqual(engine.search(catalog,name).map(x=>x.product.code),[code]);
+ }
+ assert.ok(engine.search(catalog,'크레스토5.2mg').every(x=>x.product.code!=='650700540'));
+ const p=catalog.find(p=>p.code==='643507280'),other={...p,name:'도매의 다른표기정10mg/5mg',manufacturer:'공급사 표기'};
+ assert.equal(engine.match(p,other),'EXACT');
+ assert.equal(engine.match(p,{...other,name:'복합정20mg/5mg'}),'REVIEW');
+ assert.equal(engine.match(p,{...other,name:'복합캡슐10mg/5mg'}),'REVIEW');
+ assert.equal(engine.match(p,{...other,code:'000000001'}),'REVIEW');
+ assert.equal(engine.match({...p,name:'원제품서방정5mg'},{...other,name:'공급약정5밀리그람'}),'EXACT');
+ assert.equal(engine.match({...p,name:'원제품서방정5mg'},{...other,name:'공급약속방정5밀리그람'}),'REVIEW');
+});
+
+test('기존 HMP 확장의 다음 포장은 해당 도매가 같은 코드·품목·포장을 새로 확인한 경우에만 표시한다',async()=>{
+ const product={id:'rx',type:'DISPENSE',name:'검사약연질캡슐',code:'012345678'};
+ const page=hostedPage(new Map(),product);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.1';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:Object.fromEntries(page.stations.map(s=>[s.id.toLowerCase(),'CHROME_CONNECTED']))});
+ page.get('query').value=product.name;page.get('search-button').onclick();
+ const make=(n,id,detail,price=null,code=product.code)=>Core.candidate('HMP',{name:'검사약연질캅셀',pack:'0.5mg/'+n+'C',source_product_id:id,
+  insurance_code:detail?code:'',seller:detail?'공급사':'',orderable:detail,price_unit:detail?'PACK':'UNKNOWN',price,evidence:{fresh_list:true,detail_confirmed:detail,source_consistent:detail}});
+ page.document.addEventListener('onnuri-search',e=>{
+  const {supplier,request}=JSON.parse(e.detail);if(supplier!=='HMP'||!request.candidate_filter)return;
+  const id=request.candidate_filter.source_id,confirmed=id==='p90'?make(90,id,true,8400):make(100,id,true,12000,'876543210');
+  queueMicrotask(()=>page.send('onnuri-result',{supplier,attempt:request.attempt,result:{status:'MATCH_REVIEW',candidates:[confirmed]}}));
+ });
+ const initial=page.searches.find(s=>s.supplier==='HMP');
+ page.send('onnuri-result',{supplier:'HMP',attempt:initial.request.attempt,result:{status:'MATCH_REVIEW',candidates:[make(30,'p30',true,3300),make(90,'p90',false),make(100,'p100',false)]}});
+ await page.ready();await page.ready();
+ const row=page.get('rows').children.find(r=>r.children[0].textContent==='HMP');
+ assert.deepEqual(row.children[2].children.map(n=>n.textContent),['0.5mg/30C · 3,300원','0.5mg/90C · 8,400원']);
+ const detail=page.get('rows').children[page.get('rows').children.indexOf(row)+1].children[0].children[0];
+ detail.children[1].children[0].children.find(n=>n.textContent==='0.5mg/30C 포장 보기').onclick();
+ assert.ok(page.searches.slice(-8).every(s=>s.request.package_filter.quantity===30&&s.request.package_filter.unit==='캡슐'&&!s.request.package_filter.content));
+});
+
+test('더샵은 목록의 함량과 상세 규격, 보험코드, 지역·공장 재고를 함께 확인한다',async()=>{
+ const {readTheShopResults}=require('../chrome-extension/theshop-page.js'),code='012345678';
+ const run=async({dose='5mg',listCode=code,detailCode=code,stock='지역 9,999+ 공장 9,999+',disabled=false}={})=>{
+  const node=(innerText='',one={},many={})=>({innerText,getClientRects:()=>[{}],getAttribute:()=>null,
+   querySelector:s=>one[s]||null,querySelectorAll:s=>many[s]||[]});
+  const key=k=>'[class*="'+k+'__"]',name='검사정',pack='30정 (PTP)',manufacturer='검사제약';
+  const group=node(name+'5밀리그램\n'+listCode,{[key('item_title')]:node('',{strong:node(name+'5밀리그램')})});
+  const option=node('',{[key('item_name')]:node('5밀리그램 '+pack)});option.parentElement={classList:['item_active__test']};option.closest=()=>group;
+  const fields=[['보험코드',detailCode],['규격',dose],['단위',pack],['제조사',manufacturer]].map(([label,value])=>({...node(label),nextElementSibling:node(value)}));
+  const button={...node(),disabled},control={...node(),closest:()=>button},item=node('검증 공급사',{[key('search-product-item_tit')]:node('공급사'),
+   [key('search-product-item_price_box')]:node('10,100원',{[key('search-product-item_won')]:node('10,100')}),[key('search-product-item_inventory')]:node(stock),
+   '[aria-label="담기"]':control,'input[type=text]':node()});
+  const root=node('',{[key('item_result_box')]:{parentElement:node('',{},{[key('item_result_opt')]:[option]})},
+   [key('search-product_txt_box')]:node('',{},{dt:fields})},{h1:[node(code)],[key('search-product_tit_box')]:[node('',{h2:node(name)})],[key('search-product-item_pro_opt')]:[item]});
+  let now=0;
+  const testPage=vm.createContext({URL,ProductCore:Core,document:root,location:new URL('https://the.shop.co.kr/contents/search?searchKey=all&searchVal='+code),
+   Date:{now:()=>now},setTimeout:f=>{now+=180;queueMicrotask(f);return 1;},clearTimeout(){}});
+  return vm.runInContext('('+readTheShopResults.toString()+')("'+code+'",{kind:"DISPENSE"},1000)',testPage);
+ };
+ const ok=await run();assert.equal(ok.status,'OK');assert.equal(ok.rows[0].name,'검사정5밀리그램');assert.equal(ok.rows[0].price,10100);assert.equal(ok.rows[0].pack,'30정 (PTP)');assert.equal(ok.rows[0].orderable,true);
+ for(const edit of [{dose:'50mg'},{listCode:'999999999'},{detailCode:'999999999'}])assert.equal((await run(edit)).rows.length,0);
+ for(const edit of [{stock:'지역 0 공장 0'},{stock:'재고 확인중'},{disabled:true}])assert.equal((await run(edit)).rows[0].orderable,null);
+});
+
 test('마스터에 보험코드가 없으면 직원이 도매 원문 후보를 고른 뒤 그 코드로 8곳을 다시 검색한다',async()=>{
  const product={id:'no-code',type:'DISPENSE',name:'예시연질캡슐',code:''};
  const page=hostedPage(new Map(),product);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.2';

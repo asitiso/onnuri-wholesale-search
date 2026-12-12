@@ -142,6 +142,14 @@ async function searchGeoyoungPage(query,deadline,request={}){
     const annotatedTitle=/^\((?:판매원|유통|유통사):[^()]+\)$/.test(suffix)&&labelledMatch(item.raw)&&uniqueLabelled;
     const operationalTitle=modalTitle===rowTitle&&labelledMatch(item.raw)&&uniqueLabelled;
     const allFields=!!title&&!!shortName&&!!manufacturer&&!!pack;
+    // A lot date can be embedded in the list title but omitted by the
+    // manual. Accept that annotation only when the current detail's own
+    // note identifies it as the expiry and exactly one code/pack row fits.
+    const expiry=text(document.querySelector('#product-detail-note')).match(/\[사용기한임박\]\s*((?:\d{4}|\d{2})\.\d{1,2})(?![\d.])/);
+    const codedExpiry=allFields&&request.kind==='DISPENSE'&&/^\d{9}$/.test(query)&&item.raw.code===query&&expiry&&
+     rowTitle.includes('('+expiry[1]+')')&&rowTitle.replace('('+expiry[1]+')','')===modalTitle&&
+     modalTitle.startsWith(norm(shortName))&&companyKey(manufacturer)===companyKey(item.raw.manufacturer)&&
+     fresh.allRows.filter(tr=>text(tr.children[1])===query&&packKey(text(tr.children[4]))===packKey(pack)).length===1;
     let baseMatches=false;try{baseMatches=sameDetail();}catch{/* A diagnostic bit cannot change the existing decision. */}
     diagnosticMask=((exactTitle||annotatedTitle||operationalTitle)?1:0)|(pack&&item.raw.pack&&packKey(pack)===packKey(item.raw.pack)?2:0)|
      (shortName&&norm(operationalName(shortName))===shortListName(item.raw)?4:0)|(manufacturer&&companyKey(item.raw.manufacturer)&&companyKey(manufacturer)===companyKey(item.raw.manufacturer)?8:0)|
@@ -149,7 +157,7 @@ async function searchGeoyoungPage(query,deadline,request={}){
     // The dialog shell/table appears before its asynchronously loaded fields.
     // Incomplete identity is pending, never a completed mismatch to close.
     if(!allFields||norm(title)==='제품메뉴얼')return null;
-    return {dialog,table,valid:sameDetail()&&(exactTitle||annotatedTitle||operationalTitle)&&packKey(pack)===packKey(item.raw.pack)};
+    return {dialog,table,valid:sameDetail()&&(exactTitle||annotatedTitle||operationalTitle||codedExpiry)&&packKey(pack)===packKey(item.raw.pack)};
    },()=>{guard();if(!sameDetail())throw 'FETCH_FAILED';guard();popupButton.click();},detailUntil());
    if(!freshDialog){noteFailure();return null;}
    if(!freshDialog.valid)noteFailure('DIALOG');
