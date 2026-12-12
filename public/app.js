@@ -35,7 +35,11 @@ let recent=[];try{recent=JSON.parse(localStorage.getItem('wholesale-recent')||'[
 function element(tag,text,className){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;return n;}
 function connectionLink(){
  const link=element('a','도매 연결','site-link');link.href='#device-panel';
- link.onclick=event=>{event.preventDefault();$('device-panel').open=true;($('device-connect').hidden?$('device-install'):$('device-connect')).focus();};
+ link.onclick=event=>{
+  event.preventDefault();
+  if(hosted&&!installed())armSetup(true);
+  $('device-panel').open=true;($('device-connect').hidden?$('device-install'):$('device-connect')).focus();
+ };
  return link;
 }
 function meta(p){return p.type==='SALE'?`판매약 · ${p.pack?p.pack.quantity+p.pack.unit:'포장 확인 필요'}`:`조제약 · ${p.code}`;}
@@ -200,7 +204,7 @@ function notice(){
   const on=Object.keys(names).filter(k=>data[k]==='CHROME_CONNECTED').map(k=>names[k]);
   box.textContent=on.length?on.join('·')+' Chrome 연결 ('+on.length+'/8) · 로그인 여부는 도매별 조회에서 확인합니다.':'Chrome 연결 0/8곳 · 실조회하려면 이 PC의 확장을 연결해 주세요.';
   if(hosted&&!installed()){
-   box.textContent='이 Chrome에 도매 확장 설치가 필요합니다.';
+   box.textContent='이 Chrome에서 도매 확장을 찾지 못했습니다.';
    const start=connectionLink();start.textContent='확장 설치 · 도매 연결';box.append(start);return;
   }
   if(hosted&&!on.length)box.textContent='확장 설치됨 · 이 PC에서 8개 도매를 연결하세요.';
@@ -229,6 +233,7 @@ function setupControls(){
  $('device-connect').hidden=!ready;$('device-accounts').hidden=!ready;
 }
 setupControls();
+$('device-panel').addEventListener?.('toggle',()=>{if(hosted&&$('device-panel').open&&!installed())armSetup(true);});
 const deviceHelp=()=>$('device-feedback').textContent='이 화면에서 확장을 받고 Chrome에 추가하세요. 설치가 끝나면 연결을 이어갑니다.';
 $('device-install').onclick=()=>{armSetup(true);$('device-feedback').textContent='설치를 기다리고 있습니다. Chrome에 추가하면 이 화면에서 연결을 이어갑니다.';};
 $('copy-extensions').onclick=async()=>{try{await navigator.clipboard.writeText('chrome://extensions');$('device-feedback').textContent='Chrome 주소창에 붙여넣으세요.';}catch{$('device-feedback').textContent='Chrome 주소창에 chrome://extensions 를 입력하세요.';}};
