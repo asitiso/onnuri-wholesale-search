@@ -165,12 +165,14 @@
   if(market&&trusted.length>1&&!trusted.every(c=>c.raw_name===trusted[0].raw_name&&c.raw_pack===trusted[0].raw_pack&&c.raw_manufacturer===trusted[0].raw_manufacturer))return result;
   const priced=c=>c.price_unit==='PACK'&&Number.isFinite(c.price)&&c.price>0;
   const sold=trusted.every(c=>c.explicit_sold_out&&c.orderable!==true)&&(result.source_complete&&!result.has_more||result.availability_basis==='ALL_LISTED_OPTIONS_SOLD');
+  // When every offer is sold out there is no purchasable seller to choose for the headline.
+  const distinctPrices=new Set(trusted.filter(priced).map(c=>c.price));
   const c=ordered.slice().sort((a,b)=>(priced(a)?a.price:Infinity)-(priced(b)?b.price:Infinity))[0]||trusted[0];
   const status=ordered.length?'AVAILABLE':sold?'SOLD_OUT':priced(c)?'PRICE_ONLY':'MATCH_REVIEW';
   if(status==='MATCH_REVIEW')return result;
   const choices=ordered.map(cartItem).filter(Boolean).sort((a,b)=>a.price-b.price);
-  return {...result,status,match_grade:'EXACT',confirmed_pack:c.raw_pack,price:priced(c)?c.price:null,
-   seller:c.seller,cart_ready:ordered.length>0&&c.cart_ready,cart_item:ordered.length?cartItem(c):null,
+  return {...result,status,match_grade:'EXACT',confirmed_pack:c.raw_pack,price:priced(c)&&(!sold||distinctPrices.size===1)?c.price:null,
+   seller:!ordered.length&&trusted.length>1?'':c.seller,cart_ready:ordered.length>0&&c.cart_ready,cart_item:ordered.length?cartItem(c):null,
    cart_offers:choices.length>1?choices:[],selected_source_id:c.source_id||null};
  }
  // PMIT sometimes puts the supplying wholesaler in the manufacturer column.

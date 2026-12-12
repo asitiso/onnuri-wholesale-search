@@ -304,6 +304,10 @@ test('더샵은 목록의 함량과 상세 규격, 보험코드, 지역·공장 
  const liquid={sale:true,liquid:true,dose:'75밀리리터',listCode:'-',detailCode:'-',stock:'품절'};
  const bottle=await run(liquid);assert.equal(bottle.status,'OK');assert.equal(bottle.rows[0].explicit_sold_out,true);assert.equal(bottle.rows[0].spec,'75밀리리터');
  assert.ok((await run({...liquid,optionPack:'10개 (병)'})).rows.every(r=>!r.evidence.detail_confirmed&&!r.price));
+ const req=Core.fromProduct({type:'SALE',name:'검사액75ml',manufacturer:'검사제약',pack:{quantity:75,unit:'ml'}},{client_id:'qa',attempt:'qa'});
+ const rows=[{...bottle.rows[0],price:123,seller:'한 공급사'},{...bottle.rows[0],price:456,seller:'다른 공급사'}];
+ const sold=Core.selectResult(req,'THESHOP',{...bottle,rows,availability_basis:'ALL_LISTED_OPTIONS_SOLD'});
+ assert.equal(sold.status,'SOLD_OUT');assert.equal(sold.price,null);assert.equal(sold.seller,'');assert.deepEqual(sold.candidates.map(c=>c.price),[123,456]);
 });
 
 test('마스터에 보험코드가 없으면 직원이 도매 원문 후보를 고른 뒤 그 코드로 8곳을 다시 검색한다',async()=>{
