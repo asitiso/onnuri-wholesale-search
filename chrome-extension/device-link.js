@@ -28,7 +28,7 @@ if(top===self && location.pathname==='/' && !globalThis.__onnuriDeviceLink){
      const reply=await fetch('/api/local-connection',{cache:'no-store'});if(!reply.ok)throw Error();
      token=(await reply.json()).token;
     }
-    report('onnuri-channel',await call({kind:'pc-connect',token}));
+    report('onnuri-channel',await call({kind:'pc-connect',token,interactive:true}));
    }catch{report('onnuri-channel',{ok:false});}
   }
   if(target?.id==='device-accounts')await call({kind:'pc-options'});

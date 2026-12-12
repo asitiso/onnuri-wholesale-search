@@ -67,10 +67,18 @@ async function deviceMessage(message,sender){
  const enabled=(await chrome.storage.local.get('deviceEnabled')).deviceEnabled===true;
  if(message.kind==='pc-status'||message.kind==='pc-connect'){
   const entries=await Promise.all(Object.entries(suppliers).map(async([id,s])=>[id.toLowerCase(),enabled&&await chrome.permissions.contains({origins:[s.origin+'/*']})?'CHROME_CONNECTED':'DISCONNECTED']));
+  if(message.kind==='pc-connect'&&message.interactive===true&&new URL(sender.url).origin===publicSite&&entries.some(([,status])=>status==='DISCONNECTED')){
+   const accessUrl=chrome.runtime.getURL('access.html');
+   const [existing]=await chrome.tabs.query({url:accessUrl});
+   if(existing?.id)await chrome.tabs.update(existing.id,{active:true});
+   else await chrome.tabs.create({url:accessUrl,windowId:sender.tab.windowId,index:sender.tab.index+1});
+  }
   return {ok:true,enabled,channels:Object.fromEntries(entries)};
  }
- if(message.kind==='pc-search'&&enabled&&new URL(sender.url).origin===publicSite)
-  return {ok:true,result:await directSearch(message.supplier,message.request)};
+ if(message.kind==='pc-search'&&enabled&&new URL(sender.url).origin===publicSite){
+  try{return {ok:true,result:await directSearch(message.supplier,message.request)};}
+  catch{return {ok:true,result:{status:'FETCH_FAILED',error_category:'SUPPLIER_READ_FAILED'}};}
+ }
  return {ok:false};
 }
 const basketActions=new Map(),cartInFlight=new Set();

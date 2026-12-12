@@ -65,3 +65,54 @@ test('PC별 관리자 변경 권한과 암호화 보관·자동 로그인용 복
  await assert.rejects(()=>vault.remove('BAEKJE','wrong-pin-123'));assert.equal(await vault.registered('BAEKJE'),true);
  await vault.remove('BAEKJE',pin);assert.equal(await vault.read('BAEKJE'),null);
 });
+
+function hostedPage(session){
+ const nodes=new Map(),document=new EventTarget(),origin='https://onnuri-wholesale-search.vercel.app';
+ function element(tag){
+  return {tag,children:[],dataset:{},hidden:false,value:'',textContent:'',classList:{toggle(){}},
+   append(...items){this.children.push(...items);},replaceChildren(...items){this.children=items;},
+   setAttribute(){},focus(){},closest(){return this;}};
+ }
+ document.getElementById=id=>{if(!nodes.has(id))nodes.set(id,element('div'));return nodes.get(id);};
+ document.createElement=element;document.documentElement=element('html');
+ const get=document.getElementById,stations=require('../src/supplier-directory.cjs');
+ const product={id:'signup-test-product',type:'SALE',name:'확인용정500mg10정',pack:{quantity:10,unit:'정'}};
+ get('mode').value='live';
+ class DetailEvent extends Event{constructor(name,options){super(name);this.detail=options.detail;}}
+ const send=(type,data)=>document.dispatchEvent(new DetailEvent(type,{detail:JSON.stringify(data)}));
+ const context=vm.createContext({location:{origin},document,Event,CustomEvent:DetailEvent,crypto,ProductCore:Core,
+  sessionStorage:{getItem:k=>session.get(k)||null,setItem:(k,v)=>session.set(k,v),removeItem:k=>session.delete(k)},
+  localStorage:{getItem:()=>null,setItem(){}},Engine:{search:(_rows,term)=>term?[{product}]:[]},
+  fetch:async url=>({json:async()=>url.includes('catalog')?{products:[product]}:stations}),
+  setTimeout(){return 1;},clearTimeout(){}});
+ const searches=[];
+ document.addEventListener('onnuri-search',e=>searches.push(JSON.parse(e.detail)));
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8'),context);
+ return {get,document,send,stations,product,searches,ready:()=>new Promise(resolve=>setImmediate(resolve))};
+}
+test('공개판은 설치 중 선택한 포장을 복원하고 허용된 도매만 한 번씩 실조회한다',async()=>{
+ const session=new Map(),first=hostedPage(session);await first.ready();
+ first.get('query').value='확인용';first.get('query').oninput();first.get('candidates').children[0].onclick();
+ assert.equal(first.get('supplier-table').hidden,true);assert.equal(first.searches.length,0);
+ first.get('device-install').onclick();
+ const page=hostedPage(session);await page.ready();
+ assert.equal(page.get('title').textContent,first.product.name);
+ assert.match(page.get('identity').textContent,/10정/);
+ page.document.documentElement.dataset.onnuriExtension=require('../chrome-extension/manifest.json').version;
+ function channel(n,enabled){
+  page.send('onnuri-channel',{ok:true,enabled,channels:Object.fromEntries(page.stations.map((s,i)=>[s.id.toLowerCase(),i<n?'CHROME_CONNECTED':'DISCONNECTED']))});
+ }
+ let paired=0;
+ page.document.addEventListener('onnuri-resume-install',()=>{paired++;channel(1,true);});
+ channel(0,false);assert.equal(paired,1);assert.equal(page.searches.length,1);
+ channel(8,true);channel(8,true);
+ assert.equal(new Set(page.searches.map(s=>s.supplier)).size,8);assert.equal(page.searches.length,8);
+ assert.ok(page.searches.every(s=>s.request.context.pack.quantity===10));assert.equal(session.size,0);
+ assert.equal(page.get('supplier-table').hidden,false);
+ const baekje=page.searches.find(s=>s.supplier==='BAEKJE');
+ page.send('onnuri-result',{supplier:'BAEKJE',attempt:baekje.request.attempt,result:{status:'AVAILABLE',cart_item:{name:first.product.name}}});
+ function quantity(){const row=page.get('rows').children.find(row=>row.children[0].textContent==='백제');return row.children.at(-1).children[0].children[0];}
+ quantity().value='3';quantity().oninput();
+ const other=page.searches.find(s=>s.supplier!=='BAEKJE');page.send('onnuri-result',{supplier:other.supplier,attempt:other.request.attempt,result:{status:'NO_RESULT'}});
+ assert.equal(quantity().value,'3');
+});

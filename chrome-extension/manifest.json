@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "센트럴 온누리 8개 도매 통합검색",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "8개 도매의 현재 상품·포장·가격을 조회합니다. 백제에서는 직원이 입력한 수량을 장바구니에 담고 실제 반영 수량을 확인합니다.",
   "permissions": [
     "storage",

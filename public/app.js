@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id),Core=ProductCore;
 const hosted=globalThis.location?.origin==='https://onnuri-wholesale-search.vercel.app';
 let pcChannels={};
 const cartStates=new Map();
+const cartQuantities=new Map();
 let setupArmed=false;
 try{setupArmed=sessionStorage.getItem('onnuri-setup')==='pending';}catch{}
 function armSetup(armed){
@@ -10,6 +11,22 @@ function armSetup(armed){
  try{if(armed)sessionStorage.setItem('onnuri-setup','pending');else sessionStorage.removeItem('onnuri-setup');}catch{}
 }
 function installed(){return !!document.documentElement?.dataset.onnuriExtension;}
+function saveWaitingSearch(){
+ if(!hosted||!state.request)return;
+ try{sessionStorage.setItem('onnuri-waiting-search',JSON.stringify({product:state.selected?.id,request:state.request,input:$('query').value}));}catch{}
+}
+function forgetWaitingSearch(){try{sessionStorage.removeItem('onnuri-waiting-search');}catch{}}
+function restoreWaitingSearch(){
+ if(!hosted)return;
+ try{
+  const item=JSON.parse(sessionStorage.getItem('onnuri-waiting-search'));
+  if(!item)return;
+  const request=Core.normalizeRequest({...item.request,client_id:state.client,attempt:crypto.randomUUID()});
+  state.selected=state.products.find(product=>product.id===item.product)||null;
+  $('query').value=typeof item.input==='string'?item.input:request.query_text;
+  begin(request);
+ }catch{forgetWaitingSearch();}
+}
 const monotonicNow=()=>globalThis.performance?.now()??Date.now();
 let liveTiming=null;
 const state={products:[],suppliers:[],selected:null,request:null,results:new Map(),streams:[],epoch:0,attempts:new Map(),shown:new Map(),expanded:new Set(),client:crypto.randomUUID()};
@@ -18,7 +35,7 @@ let recent=[];try{recent=JSON.parse(localStorage.getItem('wholesale-recent')||'[
 function element(tag,text,className){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(className)n.className=className;return n;}
 function connectionLink(){
  const link=element('a','도매 연결','site-link');link.href='#device-panel';
- link.onclick=event=>{event.preventDefault();$('device-panel').open=true;$('device-connect').focus();};
+ link.onclick=event=>{event.preventDefault();$('device-panel').open=true;($('device-connect').hidden?$('device-install'):$('device-connect')).focus();};
  return link;
 }
 function meta(p){return p.type==='SALE'?`판매약 · ${p.pack?p.pack.quantity+p.pack.unit:'포장 확인 필요'}`:`조제약 · ${p.code}`;}
@@ -47,6 +64,10 @@ function begin(request){closeStreams();state.epoch++;state.request=request;state
 function retry(supplier,filter){liveTiming=null;const request=Core.normalizeRequest({...state.request,attempt:crypto.randomUUID(),...(filter?{candidate_filter:filter}:{candidate_filter:undefined})});state.attempts.set(supplier,request.attempt);const old=state.results.get(supplier);state.results.set(supplier,{wholesale_id:supplier,name:old.name,status:'LOADING',price:null});state.shown.delete(supplier);render();connect(request,supplier);}
 function connect(request,supplier){
  if(hosted){
+  if(!supplier){
+   if(!installed()||!Object.values(pcChannels).includes('CHROME_CONNECTED'))saveWaitingSearch();
+   else forgetWaitingSearch();
+  }
   for(const s of state.suppliers.filter(s=>!supplier||s.id===supplier)){
    if(!installed()||pcChannels[s.id.toLowerCase()]!=='CHROME_CONNECTED'){
     state.results.set(s.id,{wholesale_id:s.id,name:s.name,status:'UNVERIFIED',error_category:'CHROME_BRIDGE_NOT_CONNECTED'});continue;
@@ -121,12 +142,15 @@ function render() {
   const actions=element('td',undefined,'row-actions');
   if(!mock&&r.wholesale_id==='BAEKJE'&&r.cart_item){
    const key=state.attempts.get(r.wholesale_id)+'-'+r.wholesale_id;
-   const group=element('span',undefined,'cart-entry'),qty=element('input');qty.type='number';qty.min='1';qty.max='999';qty.step='1';qty.value='1';qty.setAttribute('aria-label','백제 담을 포장 수량');
+   const group=element('span',undefined,'cart-entry'),qty=element('input');
+   qty.type='number';qty.min='1';qty.max='999';qty.step='1';qty.value=cartQuantities.get(key)??'1';qty.setAttribute('aria-label','백제 담을 포장 수량');
+   qty.oninput=()=>{cartQuantities.set(key,qty.value);if(cartQuantities.size>128)cartQuantities.delete(cartQuantities.keys().next().value);};
    const stateText=cartStates.get(key);
    const button=element('button',stateText==='added'?'담김':stateText==='pending'?'확인 중':stateText==='uncertain'?'장바구니 확인':'담기');button.type='button';
    button.setAttribute('data-cart-supplier',r.wholesale_id);button.setAttribute('data-cart-item',JSON.stringify(r.cart_item));button.setAttribute('data-action-id',key);
    button.disabled=['added','pending','uncertain'].includes(stateText);
-   button.onclick=()=>{if(document.documentElement?.dataset.onnuriExtension!=='0.8.1'){const note=$('site-feedback');note.hidden=false;note.textContent='도매 연결에서 전용 확장 0.8.1을 설치하거나 새로고침하세요.';}};
+   qty.disabled=button.disabled;
+   button.onclick=()=>{if(document.documentElement?.dataset.onnuriExtension!=='0.8.2'){const note=$('site-feedback');note.hidden=false;note.textContent='도매 연결에서 전용 확장 0.8.2을 설치하거나 새로고침하세요.';}};
    group.append(qty,button);actions.append(group);
   }else if(!mock && r.status==='AVAILABLE')actions.append(element('span','도매몰에서 담기','muted'));
   const retryButton=element('button','재조회');retryButton.disabled=r.status==='LOADING';retryButton.onclick=()=>retry(r.wholesale_id);actions.append(retryButton);
@@ -142,9 +166,13 @@ function render() {
   const again=element('button','연결 후 전체 재조회');
   again.type='button';
   again.onclick=()=>begin(Core.normalizeRequest({...request,attempt:crypto.randomUUID()}));
-  summary.append(connectionLink(),again);
+  if(hosted){
+   body.replaceChildren();$('supplier-table').hidden=true;
+   summary.append(connectionLink());
+  }else summary.append(connectionLink(),again);
   return;
  }
+ $('supplier-table').hidden=false;
  $('summary').textContent=(mock?'모의 검증 · ':'')+'주문 가능 '+available+'곳 · 품절 '+sold+'곳 · 미확인 '+(rows.length-available-sold-loading)+'곳'+(loading?' · 조회 중 '+loading+'곳':'')+(canCompare?' · 같은 포장 확정가 '+comparable.length+'곳 비교':isDispense?' · 가격은 상품 확인용':' · 가격 기준 확인 전 최저가 순위 없음');
  const chosen=rows.filter(r=>r.candidate_offer).length;
  if(chosen)$('summary').textContent+=' · 별도 선택 후보 확인 '+chosen+'곳';
@@ -154,8 +182,11 @@ function render() {
 $('query').oninput=suggestions;$('query').onkeydown=event=>{if(event.key==='Enter'){event.preventDefault();searchInput();}};$('search-button').onclick=searchInput;
 $('mode').onchange=()=>{notice();if(state.request)begin(Core.normalizeRequest({...state.request,attempt:crypto.randomUUID()}));};
 document.addEventListener?.('visibilitychange',()=>{
- if(document.visibilityState==='visible' && state.suppliers.length && $('mode').value==='live')notice();
+ if(document.visibilityState==='visible' && state.suppliers.length && $('mode').value==='live'){
+  if(hosted&&installed())askDevice();else notice();
+ }
 });
+globalThis.addEventListener?.('focus',()=>{if(hosted&&installed())askDevice();});
 let noticeVersion=0;
 function notice(){
  const version=++noticeVersion;
@@ -194,7 +225,7 @@ document.addEventListener?.('onnuri-cart-message',event=>{
 });
 function setupControls(){
  const ready=installed();
- $('install-steps').hidden=ready&&document.documentElement.dataset.onnuriExtension==='0.8.1';
+ $('install-steps').hidden=ready&&document.documentElement.dataset.onnuriExtension==='0.8.2';
  $('device-connect').hidden=!ready;$('device-accounts').hidden=!ready;
 }
 setupControls();
@@ -205,20 +236,26 @@ $('device-connect').onclick=()=>{if(!document.documentElement.dataset.onnuriExte
 $('device-accounts').onclick=()=>{if(!document.documentElement.dataset.onnuriExtension)deviceHelp();};
 document.addEventListener?.('onnuri-channel',event=>{
  const value=JSON.parse(event.detail);
- if(!value.ok){$('device-feedback').textContent='확장 연결에 실패했습니다. 페이지를 새로고침하고 다시 연결하세요.';return;}
+ if(!value.ok){$('device-feedback').textContent='확장과 통신이 끊겼습니다. 이 검색 탭을 새로고침해 주세요.';return;}
  const wasOnline=Object.values(pcChannels).includes('CHROME_CONNECTED');
  pcChannels=value.channels;setupControls();
- $('device-feedback').textContent='이 PC 도매 연결 '+Object.values(pcChannels).filter(x=>x==='CHROME_CONNECTED').length+'/8곳';
+ const onlineCount=Object.values(pcChannels).filter(x=>x==='CHROME_CONNECTED').length;
+ $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'');
+ if(hosted)$('device-connect').textContent=value.enabled?(onlineCount===8?'연결 다시 확인':'남은 '+(8-onlineCount)+'곳 접근 허용'):'8개 도매 연결';
  if(hosted&&setupArmed&&!value.enabled){document.dispatchEvent(new Event('onnuri-resume-install'));return;}
- if(value.enabled)armSetup(false);
- if(hosted&&!wasOnline&&Object.values(pcChannels).includes('CHROME_CONNECTED')&&state.request&&state.results.size&&[...state.results.values()].every(r=>r.error_category==='CHROME_BRIDGE_NOT_CONNECTED'))begin(Core.normalizeRequest({...state.request,attempt:crypto.randomUUID()}));
+ if(value.enabled&&onlineCount)armSetup(false);
+ if(hosted&&onlineCount&&state.request&&state.results.size){
+  const blocked=[...state.results.values()].filter(r=>r.error_category==='CHROME_BRIDGE_NOT_CONNECTED'&&pcChannels[r.wholesale_id.toLowerCase()]==='CHROME_CONNECTED');
+  if(!wasOnline&&blocked.length&&[...state.results.values()].every(r=>r.error_category==='CHROME_BRIDGE_NOT_CONNECTED'))begin(Core.normalizeRequest({...state.request,attempt:crypto.randomUUID()}));
+  else for(const row of blocked)retry(row.wholesale_id);
+ }
  if(hosted)notice();else if(value.enabled)setTimeout(notice,850);
 });
 function askDevice(){document.dispatchEvent(new Event('onnuri-status'));}
 document.addEventListener?.('onnuri-ready',()=>{setupControls();askDevice();});
 if(document.documentElement?.dataset.onnuriExtension)askDevice();
 if(hosted)$('mode').closest('label').hidden=true;
-Promise.all([fetch(hosted?'/catalog.json':'/api/catalog').then(r=>r.json()),fetch(hosted?'/suppliers.json':'/api/suppliers').then(r=>r.json())]).then(([c,s])=>{state.products=c.products;state.suppliers=s;notice();showRecent();suggestions();}).catch(()=>{$('notice').textContent='상품 자료를 읽지 못했습니다. 화면을 새로고침하세요.';});
+Promise.all([fetch(hosted?'/catalog.json':'/api/catalog').then(r=>r.json()),fetch(hosted?'/suppliers.json':'/api/suppliers').then(r=>r.json())]).then(([c,s])=>{state.products=c.products;state.suppliers=s;notice();showRecent();suggestions();restoreWaitingSearch();}).catch(()=>{$('notice').textContent='상품 자료를 읽지 못했습니다. 화면을 새로고침하세요.';});
 
 
 
