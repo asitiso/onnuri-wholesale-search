@@ -88,7 +88,7 @@ test('PC별 관리자 변경 권한과 암호화 보관·자동 로그인용 복
  await vault.remove('BAEKJE',pin);assert.equal(await vault.read('BAEKJE'),null);
 });
 
-function hostedPage(session){
+function hostedPage(session,fixtureProduct){
  const nodes=new Map(),document=new EventTarget(),origin='https://onnuri-wholesale-search.vercel.app';
  function element(tag){
   return {tag,children:[],dataset:{},hidden:false,value:'',textContent:'',classList:{toggle(){}},
@@ -98,7 +98,7 @@ function hostedPage(session){
  document.getElementById=id=>{if(!nodes.has(id))nodes.set(id,element('div'));return nodes.get(id);};
  document.createElement=element;document.documentElement=element('html');
  const get=document.getElementById,stations=require('../src/supplier-directory.cjs');
- const product={id:'signup-test-product',type:'SALE',name:'확인용정500mg10정',pack:{quantity:10,unit:'정'}};
+ const product=fixtureProduct||{id:'signup-test-product',type:'SALE',name:'확인용정500mg10정',pack:{quantity:10,unit:'정'}};
  get('mode').value='live';
  class DetailEvent extends Event{constructor(name,options){super(name);this.detail=options.detail;}}
  const send=(type,data)=>document.dispatchEvent(new DetailEvent(type,{detail:JSON.stringify(data)}));
@@ -137,6 +137,74 @@ test('공개판은 설치 중 선택한 포장을 복원하고 허용된 도매�
  quantity().value='3';quantity().oninput();
  const other=page.searches.find(s=>s.supplier!=='BAEKJE');page.send('onnuri-result',{supplier:other.supplier,attempt:other.request.attempt,result:{status:'NO_RESULT'}});
  assert.equal(quantity().value,'3');
+});
+
+test('조제약은 8개 도매에서 이름 표기보다 현재 보험코드를 우선하고 포장과 원금액을 보존한다',()=>{
+ const product={type:'DISPENSE',name:'검증약연질캡슐0.5밀리그램(성분명)_(0.5mg/1캡슐)',code:'123456789',minimum_unit:'캡슐',pack:{quantity:1,unit:'캡슐'}};
+ const req=Core.fromProduct(product,{attempt:'test-pack',client_id:'example-pc'});
+ const raw={name:'도매표기연질캅셀0.5mg',manufacturer:'검증제약',insurance_code:product.code,orderable:true,price_unit:'PACK',evidence:{fresh_list:true,source_consistent:true,detail_confirmed:true}};
+ for(const supplier of Core.SUPPLIERS){
+  const rows=[{...raw,pack:'30C(PTP)',price:12345},{...raw,pack:'0.5mg/90C',price:32123},{...raw,pack:'10C',price:111,insurance_code:'987654321'}];
+  const run=(values,request=req,complete=false)=>Core.selectResult(request,supplier,{status:'OK',rows:values,source_complete:complete,has_more:!complete});
+  const result=run(rows);assert.equal(result.status,'AVAILABLE');assert.equal(result.price,null);
+  assert.deepEqual(result.package_offers.map(o=>[o.pack,o.price]),[['30C(PTP)',12345],['0.5mg/90C',32123]]);
+  const narrow=run(rows,{...req,package_filter:{quantity:90,unit:'캡슐'}});assert.equal(narrow.price,32123);assert.equal(narrow.cart_item.pack,'0.5mg/90C');
+  assert.equal(run([{...rows[0],price_unit:'MINIMUM'}]).package_offers[0].price,null);
+  assert.equal(run([{...rows[0],name:'다른표기캡슐5mg'}]).status,'MATCH_REVIEW');
+  const sold={...rows[0],orderable:null,explicit_sold_out:true};
+  assert.notEqual(run([sold]).status,'SOLD_OUT');assert.equal(run([sold],req,true).status,'SOLD_OUT');
+  assert.notEqual(run([sold,{...rows[1],orderable:null}],req,true).status,'SOLD_OUT');
+ }
+});
+
+test('공개 PMIT 전체에서 유효한 조제 보험코드를 보존하고 코드 없는 약은 이름으로 조회한다',()=>{
+ const catalog=require('../catalog/public.json').products.filter(p=>p.type==='DISPENSE');
+ const engine=require('../public/engine.js');
+ for(const p of catalog){
+  const req=Core.fromProduct(p,{client_id:'master-test',attempt:'test'});
+  if(/^\d{9}$/.test(p.code)){
+   assert.deepEqual(Core.planQueries(req),[p.code]);
+   assert.ok(engine.search(catalog,p.code).some(m=>m.product.id===p.id));
+  }else{
+   assert.ok(Core.planQueries(req)[0]);assert.equal(req.query_text,p.name);
+  }
+ }
+});
+
+test('마스터에 보험코드가 없으면 직원이 도매 원문 후보를 고른 뒤 그 코드로 8곳을 다시 검색한다',async()=>{
+ const product={id:'no-code',type:'DISPENSE',name:'예시연질캡슐',code:''};
+ const page=hostedPage(new Map(),product);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.2';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:Object.fromEntries(page.stations.map(s=>[s.id.toLowerCase(),'CHROME_CONNECTED']))});
+ page.get('query').value=product.name;page.get('search-button').onclick();
+ const initial=page.searches.find(s=>s.supplier==='BAEKJE');
+ const row=Core.candidate('BAEKJE',{name:'예시연질캅셀',insurance_code:'012345678',pack:'90C',price:9000,price_unit:'PACK',evidence:{fresh_list:true,source_consistent:true}});
+ page.send('onnuri-result',{supplier:'BAEKJE',attempt:initial.request.attempt,result:{status:'MATCH_REVIEW',candidates:[row]}});
+ const details=page.get('rows').children[1].children[0].children[0],actions=details.children[1].children[0].children;
+ actions.find(e=>e.textContent==='이 보험코드로 8곳 조회').onclick();
+ const again=page.searches.slice(8);assert.equal(again.length,8);assert.ok(again.every(s=>s.request.query_text==='012345678'&&s.request.context.code==='012345678'));
+});
+
+test('기존 Chrome 확장에서도 이름 입력 후 같은 시도의 도매 후보만 코드로 판정하고 더샵 포장을 실조회한다',async()=>{
+ const product={id:'code-test',type:'DISPENSE',name:'검증약연질캡슐0.5밀리그램(성분명)_(0.5mg/1캡슐)',code:'123456789',minimum_unit:'캡슐'};
+ const page=hostedPage(new Map(),product);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.1';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:Object.fromEntries(page.stations.map(s=>[s.id.toLowerCase(),'CHROME_CONNECTED']))});
+ page.get('query').value='검증약연질캡슐';page.get('search-button').onclick();
+ assert.equal(page.searches.length,8);assert.ok(page.searches.every(s=>s.request.query_text===product.code&&s.request.kind==='DISPENSE'));
+ const make=(id,n,price)=>Core.candidate(id,{name:'다른표기 연질캅셀0.5mg',manufacturer:'시험제약',pack:n+'C',insurance_code:product.code,orderable:true,price_unit:'PACK',price,evidence:{fresh_list:true,source_consistent:true,detail_confirmed:true}});
+ for(const s of [...page.searches].filter(x=>x.supplier!=='THESHOP'))page.send('onnuri-result',{supplier:s.supplier,attempt:s.request.attempt,result:{status:'MATCH_REVIEW',candidates:[make(s.supplier,30,3000),make(s.supplier,90,8900)],has_more:true}});
+ page.document.addEventListener('onnuri-search',event=>{
+  const s=JSON.parse(event.detail);if(s.supplier!=='THESHOP'||!s.request.package_filter)return;
+  const n=s.request.package_filter.quantity;
+  queueMicrotask(()=>page.send('onnuri-result',{supplier:s.supplier,attempt:s.request.attempt,result:{status:'MATCH_REVIEW',candidates:[make(s.supplier,n,n===30?3123:9345)]}}));
+ });
+ const shop=page.searches.find(x=>x.supplier==='THESHOP');
+ page.send('onnuri-result',{supplier:'THESHOP',attempt:shop.request.attempt,result:{status:'FETCH_FAILED'}});
+ await page.ready();await page.ready();
+ assert.deepEqual(page.searches.slice(8).map(s=>s.request.package_filter.quantity),[30,90]);
+ const row=page.get('rows').children.find(r=>r.children[0].textContent==='더샵');
+ assert.equal(row.children[1].textContent,'주문 가능');
+ assert.deepEqual(row.children[2].children.map(n=>n.textContent),['30C · 3,123원','90C · 9,345원']);
+ assert.equal(page.get('price-title').textContent,'도매 포장 · 가격');
 });
 
 test('지연 도매만 한 개의 보조 창을 빌리고 직원의 검색 탭 선택과 각 도매 탭을 복원한다',async()=>{

@@ -85,6 +85,27 @@ var PortalCart=(()=>{
   return {field,button,stock};
  }
  async function selectDetail(id,t){
+  if(id==='THESHOP'){
+   if(uniqueEntry(id,t))return;
+   const normal=value=>norm(value).replace(/밀리그[램람]/g,'mg');
+   const options=all(document,'[class*="item_result_opt__"]').filter(option=>{
+    const group=option.closest('[class*="item_inner__"]');
+    return enabled(option)&&normal(tx(part(group,'item_title')?.querySelector('strong')))===normal(t.name)&&
+     tx(part(option,'item_name')).split(/\s+/).some((_word,i,words)=>normal(words.slice(i).join(' '))===normal(t.pack));
+   });
+   // TheShop sometimes lists several identical pack labels. Only a fresh
+   // matching detail, seller and price can authorize the later cart click.
+   for(const option of options.slice(0,4)){
+    if(!option.isConnected)return;
+    option.click();
+    const end=Date.now()+1400;
+    while(Date.now()<end){
+     if(uniqueEntry(id,t))return;
+     await sleep(100);
+    }
+   }
+   return;
+  }
   if(id==='HMP'){
    if(uniqueEntry(id,t))return;
    const r=only(all(document,'#mainListTable tr[id^=mainList]').filter(r=>{

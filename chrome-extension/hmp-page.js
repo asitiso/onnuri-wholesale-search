@@ -150,8 +150,6 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
           }
           preferSeller=null;changingOffer=null;
         }
-        if (byCode && !filter && !request.package_filter && value.orderable &&
-            ProductCore.selectResult(request,'HMP',{status:'OK',rows:[row],source_complete:false}).status==='AVAILABLE') break;
       }
     }
     check();
