@@ -191,8 +191,8 @@ function render() {
   if(r.status==='MATCH_REVIEW')status='미확인 · 상품 선택';
   if(r.review_reason)status=r.review_reason;
   if(r.candidate_offer)status='선택 후보 · '+(r.candidate_offer.status==='AVAILABLE'?'주문 가능':r.candidate_offer.status==='SOLD_OUT'?'품절':'가격 확인');
-  if(r.availability_basis==='EMPTY_SEARCH_RULE')status='품절 처리 · 검색 결과 없음';
-  tr.append(name,element('td',(mock?'모의 · ':'')+status,r.status==='AVAILABLE'?'available':r.status==='SOLD_OUT'?'sold-out':'muted'));
+  if(r.availability_basis==='EMPTY_SEARCH_RULE')status='검색 결과 없음 · 주문 여부 미확인';
+  tr.append(name,element('td',(mock?'모의 · ':'')+status,r.status==='AVAILABLE'?'available':r.status==='SOLD_OUT'&&r.availability_basis!=='EMPTY_SEARCH_RULE'?'sold-out':'muted'));
   const hasPrice=r.match_grade==='EXACT'&&Number.isFinite(r.price)&&r.price>0;
   if(isDispense&&r.package_offers?.length){
    const cell=element('td');
@@ -241,7 +241,8 @@ function render() {
   tr.append(actions);body.append(tr);
   if(r.candidates?.length){const detail=element('tr'),cell=element('td');cell.colSpan=canCompare?5:4;cell.append(candidateBox(r));detail.append(cell);body.append(detail);}
  }
- const available=rows.filter(r=>r.status==='AVAILABLE').length,sold=rows.filter(r=>r.status==='SOLD_OUT').length,loading=rows.filter(r=>r.status==='LOADING').length;
+ const available=rows.filter(r=>r.status==='AVAILABLE').length,sold=rows.filter(r=>r.status==='SOLD_OUT'&&r.availability_basis!=='EMPTY_SEARCH_RULE').length,loading=rows.filter(r=>r.status==='LOADING').length;
+ const empty=rows.filter(r=>r.status==='NO_RESULT'||r.availability_basis==='EMPTY_SEARCH_RULE').length;
  if(!mock && rows.length && rows.every(r=>r.error_category==='CHROME_BRIDGE_NOT_CONNECTED')){
   const summary=$('summary');
   summary.textContent='도매 '+rows.length+'곳 조회 미시작 · Chrome 확장을 연결해 주세요.';
@@ -255,7 +256,7 @@ function render() {
   return;
  }
  $('supplier-table').hidden=false;
- $('summary').textContent=(mock?'모의 검증 · ':'')+'주문 가능 '+available+'곳 · 품절 '+sold+'곳 · 미확인 '+(rows.length-available-sold-loading)+'곳'+(loading?' · 조회 중 '+loading+'곳':'')+(canCompare?' · 같은 포장 확정가 '+comparable.length+'곳 비교':isDispense?' · 도매 포장가':' · 가격 기준 확인 전 최저가 순위 없음');
+ $('summary').textContent=(mock?'모의 검증 · ':'')+'주문 가능 '+available+'곳 · 품절 '+sold+'곳'+(empty?' · 검색 결과 없음 '+empty+'곳':'')+' · 미확인 '+(rows.length-available-sold-empty-loading)+'곳'+(loading?' · 조회 중 '+loading+'곳':'')+(canCompare?' · 같은 포장 확정가 '+comparable.length+'곳 비교':isDispense?' · 도매 포장가':' · 가격 기준 확인 전 최저가 순위 없음');
  const chosen=rows.filter(r=>r.candidate_offer).length;
  if(chosen)$('summary').textContent+=' · 별도 선택 후보 확인 '+chosen+'곳';
  updateTiming(rows,loading);

@@ -377,6 +377,19 @@ test('확장 0.9.5가 빈 포장 목록으로 보낸 복합제도 공개 화면�
  assert.equal(row.children[1].textContent,'주문 가능');assert.equal(row.children[2].children[0].textContent,'50/30T · 4,321원');
 });
 
+test('도매의 빈 검색 결과는 직원 화면 요약의 명시적 품절 수에 더하지 않는다',async()=>{
+ const product={id:'drops',type:'SALE',name:'검증액75ml',pack:{quantity:75,unit:'ml'},manufacturer:'시험제약'};
+ const page=hostedPage(new Map(),product);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.5';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:Object.fromEntries(page.stations.map(s=>[s.id.toLowerCase(),'CHROME_CONNECTED']))});
+ page.get('query').value=product.name;page.get('search-button').onclick();
+ for(const s of page.searches){
+  const result=s.supplier==='GEOYOUNG'?{status:'SOLD_OUT',availability_basis:'EMPTY_SEARCH_RULE'}:
+   s.supplier==='BOKSAN'?{status:'SOLD_OUT'}:s.supplier==='BAEKJE'?{status:'NO_RESULT'}:{status:'MATCH_REVIEW'};
+  page.send('onnuri-result',{supplier:s.supplier,attempt:s.request.attempt,result});
+ }
+ assert.match(page.get('summary').textContent,/품절 1곳 · 검색 결과 없음 2곳 · 미확인 5곳/);
+});
+
 test('기존 Chrome 확장에서도 이름 입력 후 같은 시도의 도매 후보만 코드로 판정하고 더샵 포장을 실조회한다',async()=>{
  const product={id:'code-test',type:'DISPENSE',name:'검증약연질캡슐0.5밀리그램(성분명)_(0.5mg/1캡슐)',code:'123456789',minimum_unit:'캡슐'};
  const page=hostedPage(new Map(),product);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.1';
