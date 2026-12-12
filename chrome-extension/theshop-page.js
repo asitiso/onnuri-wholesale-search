@@ -1,6 +1,10 @@
 async function readTheShopResults(query, request, deadline) {
   const guard=globalThis.__centralSearchJob;
   let phase='OPTIONS';
+  const progress=stage=>{
+    phase=stage;
+    if(guard?.id&&typeof chrome!=='undefined')chrome.runtime.sendMessage({kind:'supplier-search-stage',supplier:'THESHOP',job:guard.id,stage}).catch(()=>{});
+  };
   const fail=status=>({status,rows:[],source_complete:false,search_stage:phase});
   const vis=e=>!!e?.getClientRects().length;
   const text=e=>(e?.innerText || '').replace(/\s+/g,' ').trim();
@@ -8,7 +12,15 @@ async function readTheShopResults(query, request, deadline) {
   const all=(root,key)=>[...(root?.querySelectorAll('[class*="'+key+'__"]')||[])].filter(vis);
   const byCode=request.kind==='DISPENSE' && /^\d{9}$/.test(query);
   const check=()=>{if(guard?.cancelled || globalThis.__centralSearchJob!==guard)throw Error('CANCELLED');if(Date.now()>=deadline)throw Error('TIMEOUT');};
-  const pause=()=>new Promise(resolve=>setTimeout(resolve,100));
+  const pause=()=>new Promise(resolve=>{
+    let observer;
+    const finish=()=>{clearTimeout(timer);observer?.disconnect();resolve();};
+    const timer=setTimeout(finish,180);
+    if(typeof MutationObserver==='function'&&document.documentElement){
+      observer=new MutationObserver(finish);
+      observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','disabled','aria-disabled']});
+    }
+  });
   if(location.origin==='https://www.shop.co.kr' && location.pathname==='/front/intro/login')return fail('LOGIN_REQUIRED');
   const url=new URL(location.href);
   if(url.origin!=='https://the.shop.co.kr' || url.pathname!=='/contents/search' || url.searchParams.get('searchKey')!=='all' || url.searchParams.get('searchVal')!==query)return fail('FETCH_FAILED');
@@ -50,7 +62,7 @@ async function readTheShopResults(query, request, deadline) {
     const targetName=text(part(group,'item_title')?.querySelector('strong'));
     const targetOption=text(part(target,'item_name'));
     if(!targetName||!targetOption)return fail('FETCH_FAILED');
-    phase='OFFER';
+    progress('OFFER');
     for(;;){
       check();
       const view=part(document,'search-product_txt_box');

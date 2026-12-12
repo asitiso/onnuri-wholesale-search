@@ -3,11 +3,22 @@
 async function searchGeopharmPage(query,deadline,request={},expectedJobId){
  const started=Date.now();let stage='origin';
  const trace=status=>{try{console.info('[central-geopharm-trace]',JSON.stringify({stage,status,elapsed_ms:Date.now()-started}));}catch{}};
- const result=(status,rows=[],metadata={})=>{trace(status);return {status,rows,source_complete:false,has_more:false,...metadata};};
+ const result=(status,rows=[],metadata={})=>{trace(status);return {status,rows,source_complete:false,has_more:false,...(status==='TIMEOUT'?{search_stage:stage}:{}),...metadata};};
  const job=globalThis.__centralSearchJob;
+ const progress=next=>{
+  stage=next;
+  if(job?.id&&typeof chrome!=='undefined')chrome.runtime.sendMessage({kind:'supplier-search-stage',supplier:'GEOPHARM',job:job.id,stage}).catch(()=>{});
+ };
  const stopped=()=>!job||(expectedJobId!==undefined&&job.id!==expectedJobId)||job.cancelled||globalThis.__centralSearchJob!==job?'CANCELLED':Date.now()>=deadline?'TIMEOUT':null;
  const guard=()=>{const status=stopped();if(status)throw status;};
- const sleep=()=>new Promise(resolve=>setTimeout(resolve,150));
+ let listFrame,detailFrame;
+ const sleep=()=>new Promise(resolve=>{
+  if(!listFrame?.addEventListener||!detailFrame?.addEventListener){setTimeout(resolve,150);return;}
+  let timer;
+  const finish=()=>{clearTimeout(timer);listFrame?.removeEventListener?.('load',finish);detailFrame?.removeEventListener?.('load',finish);resolve();};
+  listFrame?.addEventListener?.('load',finish);detailFrame?.addEventListener?.('load',finish);
+  timer=setTimeout(finish,150);
+ });
  const text=node=>String(node?.innerText??'').trim();
  const compact=value=>String(value??'').replace(/\s+/g,' ').trim();
  const packKey=value=>compact(value).replace(/\s/g,'');
@@ -23,7 +34,7 @@ async function searchGeopharmPage(query,deadline,request={},expectedJobId){
   guard();
   if(location.origin!=='https://orderpharm.geo-pharm.com'||location.pathname!=='/pharmorder/order.php')return result('FETCH_FAILED');
   if(document.querySelector('input[type="password"]'))return result('LOGIN_REQUIRED');
-  stage='controls';let field,button,listFrame,detailFrame;
+  progress('controls');let field,button;
   const controlsUntil=Math.min(deadline,Date.now()+3000);
   while(Date.now()<controlsUntil){
    guard();field=document.querySelector('input[name="item_name"]');button=document.querySelector('input[type="submit"][value="검색"]');listFrame=document.querySelector('#item_list_iframe');detailFrame=document.querySelector('#order_item_view_iframe');
@@ -32,7 +43,7 @@ async function searchGeopharmPage(query,deadline,request={},expectedJobId){
   }
   guard();if(!field||!button||button.disabled||!listFrame||!detailFrame)return result('FETCH_FAILED');
   // Let initial iframe navigation and its load handlers finish before search.
-  stage='initial-frames';let initialList,initialDetail,stableSince=Date.now();
+  progress('initial-frames');let initialList,initialDetail,stableSince=Date.now();
   while(true){
    guard();const l=listFrame.contentDocument,d=detailFrame.contentDocument;
    const valid=validDocument(l,listPath)&&validDocument(d,detailPath)&&/총\s*[\d,]+\s*건/.test(l.body?.innerText||'');
@@ -44,7 +55,7 @@ async function searchGeopharmPage(query,deadline,request={},expectedJobId){
   stage='search';guard();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,query);
   guard();field.dispatchEvent(new Event('input',{bubbles:true}));
   guard();button.click();trace('CLICKED');
-  stage='list';let freshList,total,items;
+  progress('list');let freshList,total,items;
   const readItems=doc=>[...doc.querySelectorAll('tr')].filter(tr=>tr.children.length===6&&tr.children[2].querySelector('a')).map(tr=>{
    const cells=[...tr.children],link=cells[2].querySelector('a');
    // Parse only the observed numeric identifier. Never evaluate this string or
@@ -100,12 +111,12 @@ async function searchGeopharmPage(query,deadline,request={},expectedJobId){
    if(stopped()==='CANCELLED')throw 'CANCELLED';
    return null;
   };
-  stage='detail';const first=items[0];
+  progress('detail');const first=items[0];
   // The automatic first request is a serialization barrier. Do not start the
   // next selection unless its fresh, matching completed document was observed.
   if(!first.raw.source_product_id)return result('OK',items.map(x=>x.raw),metadata);
   const firstDetail=await waitDetail(first.raw,oldDetail);
-  if(!firstDetail)return result('OK',items.map(x=>x.raw),metadata);
+  if(!firstDetail)return result('OK',items.map(x=>x.raw),{...metadata,search_stage:stage});
   first.raw=firstDetail;
   const filter=request.candidate_filter;
   let candidates=items.slice(1);
@@ -120,8 +131,17 @@ async function searchGeopharmPage(query,deadline,request={},expectedJobId){
    });
   }
   let reads=1;
+  // Once a unique requested sale pack has a verified live price and enabled
+  // cart row, the other package sizes do not affect this answer.
+  const desiredRows=!filter&&request.kind==='SALE'&&core?.saleRowMatches&&core?.selectResult?
+   items.filter(({raw})=>core.saleRowMatches(request,'GEOPHARM',raw)):[];
+  const confirmed=()=>{
+   if(desiredRows.length!==1||!desiredRows[0].raw.evidence.detail_confirmed)return false;
+   const selected=core.selectResult(request,'GEOPHARM',{status:'OK',rows:items.map(x=>x.raw),...metadata});
+   return selected.status==='AVAILABLE'&&selected.match_grade==='EXACT'&&selected.price>0;
+  };
   for(const candidate of candidates){
-   if(reads>=3||stopped())break;
+   if(reads>=3||stopped()||confirmed())break;
    const current=currentItem(candidate.raw);if(!current||!candidate.raw.source_product_id)continue;
    const previous=detailFrame.contentDocument;
    guard();current.tr.click();reads++;

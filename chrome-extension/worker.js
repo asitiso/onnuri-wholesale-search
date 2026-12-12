@@ -7,6 +7,8 @@ importScripts('geopharm-page.js');
 importScripts('geopharm-navigation.js');
 importScripts('hmp-page.js');
 importScripts('theshop-page.js');
+importScripts('search-viewport.js');
+const watchSearchViewport=createSearchViewport(chrome);
 const BASE='http://127.0.0.1:4318';const busy=new Set(),running=new Map();let timer;
 const suppliers={BAEKJE:{origin:'https://ibjp.co.kr',url:'https://ibjp.co.kr/dist/comOrd',key:'baekjeTabId'},BOKSAN:{origin:'https://wos.nicepharm.com',url:'https://wos.nicepharm.com/Service/Order/Order.asp?mn=1',key:'boksanTabId'},GEOYOUNG:{origin:'https://bpm.geoweb.kr',url:'https://bpm.geoweb.kr/',key:'geoyoungTabId'},SEHWA:{origin:'https://esehwa.co.kr',url:'https://esehwa.co.kr/contents/order/order.asp',key:'sehwaTabId'},SAMWON:{origin:'https://www.pharmbox.co.kr',url:'https://www.pharmbox.co.kr/',key:'samwonTabId'},GEOPHARM:{origin:'https://orderpharm.geo-pharm.com',url:'https://orderpharm.geo-pharm.com/pharmorder/order.php',key:'geopharmTabId'}};
 suppliers.HMP={origin:'https://www.hmpmall.co.kr',url:'https://www.hmpmall.co.kr/home.do',key:'hmpTabId'};
@@ -120,7 +122,8 @@ async function searchPage(query,deadline=Date.now()+25000,prepared=false,expecte
  // products or a header-only document with no explicit empty result. An
  // already explicit empty table keeps its direct main-search path.
  // Neither the control products nor their prices escape.
- const hasRows=()=>[...table.querySelectorAll('tr')].some(tr=>{const cells=[...tr.children].filter(cell=>cell.tagName==='TD');return cells.length===11&&cells[1].innerText.trim();});
+ const cellValue=cell=>(cell.innerText?.trim()||(freshDocument&&!cell.hidden&&cell.getAttribute?.('aria-hidden')!=='true'?cell.textContent?.trim():''))||'';
+ const hasRows=()=>[...table.querySelectorAll('tr')].some(tr=>{const cells=[...tr.children].filter(cell=>cell.tagName==='TD');return cells.length===11&&cellValue(cells[1]);});
  if(!prepared&&table.isConnected===true&&(hasRows()||!(freshDocument&&!initialQuery)&&!/검색(?:된)?\s*(?:결과|제품|상품|품목)?.{0,12}없|조회.{0,12}없/.test(table.innerText))){
   guardQuery(initialQuery);
   const controlQuery='CENTRAL'+crypto.randomUUID().replaceAll('-','').slice(0,12);
@@ -139,7 +142,13 @@ async function searchPage(query,deadline=Date.now()+25000,prepared=false,expecte
  }
  // Observe an actual result mutation after the search click. Never read the
  // previous query's table as the new result; otherwise return TIMEOUT.
- let previousText=table.innerText,previousDomText,changed=false,signature='',stableSince=0;const observer=new MutationObserver(()=>{diagnosticFlags|=32;signature=table.innerText;changed=changed||signature!==previousText;stableSince=Date.now();recordState();});observer.observe(table,{subtree:true,childList:true,characterData:true});
+ // Inspect committed product cells even when Chrome has deferred a layout
+ // update. A header, a spinner or a repaint of the same rows is not a result.
+ const dataText=()=>freshDocument?[...table.querySelectorAll('tr')].filter(tr=>tr.children.length===11&&tr.children[1]?.tagName==='TD').map(tr=>
+  [0,1,2,5,6,7].map(i=>(tr.children[i].textContent??tr.children[i].innerText).trim()).join('\u001f')).join('\n'):'';
+ let previousText=table.innerText,previousDomText,previousData='',changed=false,signature='',stableSince=0;
+ const noteChange=()=>{const text=table.innerText,products=dataText();if(text!==previousText||products!==previousData)changed=true;const next=freshDocument?text+'\u001e'+products:text;if(next!==signature){signature=next;stableSince=Date.now();}return next;};
+ const observer=new MutationObserver(()=>{diagnosticFlags|=32;noteChange();stableSince=Date.now();recordState();});observer.observe(table,{subtree:true,childList:true,characterData:true});
  let loadingSeen=isLoading();
  // Fixed state bits only. Diagnostic reads cannot change the supplier outcome.
  // 1 injected visible;2 latest click visible;4 initial notice;8 late notice;
@@ -161,7 +170,7 @@ async function searchPage(query,deadline=Date.now()+25000,prepared=false,expecte
  guardQuery(query);
  // Discard every pre-click observation, including a first response that arrived
  // while the notice was open. A retry still needs its own changed stable table.
- previousText=table.innerText;changed=false;signature='';stableSince=0;stable=0;loadingSeen=isLoading();
+ previousText=table.innerText;previousData=dataText();changed=false;signature='';stableSince=0;stable=0;loadingSeen=isLoading();
  diagnosticFlags&=~(2|32|64|128|256);previousDomText=undefined;
  try{previousDomText=table.textContent;if(document.visibilityState==='visible')diagnosticFlags|=2;}catch{}
  if(!retry&&noticeCloses)diagnosticFlags|=4;
@@ -174,7 +183,7 @@ async function searchPage(query,deadline=Date.now()+25000,prepared=false,expecte
  // unchanged for 450ms, with loading finished and the deadline respected.
  // A quiet intermediate table is still pending until the existing result
  // shape appears; it cannot authorize preparation or supply a zero result.
- const usableResult=()=>[...table.querySelectorAll('tr')].some(tr=>{const cells=[...tr.children].filter(cell=>cell.tagName==='TD');return cells.length===11&&cells[1].innerText.trim();})||/검색(?:된)?\s*(?:결과|제품|상품|품목)?.{0,12}없|조회.{0,12}없/.test(table.innerText);
+ const usableResult=()=>hasRows()||/검색(?:된)?\s*(?:결과|제품|상품|품목)?.{0,12}없|조회.{0,12}없/.test(table.innerText);
  while(Date.now()-start<12000){
   const beforeSleep=Date.now();await sleep(150);guardQuery(query);polls++;maxSleep=Math.max(maxSleep,Date.now()-beforeSleep);if(polls===1)trace('first-wake',{sleep_ms:Date.now()-beforeSleep,changed});
   if(notice()){
@@ -185,22 +194,22 @@ async function searchPage(query,deadline=Date.now()+25000,prepared=false,expecte
    // post-click observation; submitting the identical query again would erase
    // its freshness boundary and may produce no further table-text change.
    // Still require the ordinary loading/quiet-time/identity checks below.
-   const freshRows=changed&&table.isConnected!==false&&[...table.querySelectorAll('tr')].some(tr=>{const cells=[...tr.children].filter(cell=>cell.tagName==='TD');return cells.length===11&&cells[1].innerText.trim();});
+   const freshRows=changed&&table.isConnected!==false&&hasRows();
    if(!freshRows){reissued=true;diagnosticFlags|=16;await issueSearch(true);guardQuery(query);}
    continue;
   }
-  const current=table.innerText,loading=isLoading();
+  const current=freshDocument?noteChange():table.innerText,loading=isLoading();
   recordState();
   if(changed&&current===signature&&!button.disabled&&!loading&&Date.now()-stableSince>=450&&usableResult()){stable=3;break;}
   if(current!==signature||button.disabled||loading){signature=current;stableSince=Date.now();}
  }
  if(!changed||stable<3||Date.now()>=deadline){
-  if(Date.now()<deadline&&changed&&table.isConnected===true&&!isLoading()&&table.innerText===signature&&Date.now()-stableSince>=450&&!usableResult())return reply({status:'TIMEOUT',rows:[],source_complete:false},'EMPTY_UNCONFIRMED');
+  if(Date.now()<deadline&&changed&&table.isConnected===true&&!isLoading()&&(freshDocument?noteChange():table.innerText)===signature&&Date.now()-stableSince>=450&&!usableResult())return reply({status:'TIMEOUT',rows:[],source_complete:false},'EMPTY_UNCONFIRMED');
   return fail('TIMEOUT',Date.now()>=deadline?'DEADLINE':table.isConnected===false?'TABLE_REPLACED':!changed?'NO_MUTATION':'NOT_STABLE');
  }
   const header=[...table.querySelector('tr').children].map(x=>x.innerText);if(!header[0]?.includes('보험코드')||!header[1]?.includes('품목')||!header[2]?.includes('규격')||!header[7]?.includes('단가'))return fail('FETCH_FAILED','HEADER_MISMATCH');
   if(cancelled())return fail('CANCELLED','CANCELLED');
-  const rows=[...table.querySelectorAll('tr')].map(tr=>{const cells=[...tr.children].filter(x=>x.tagName==='TD');if(cells.length!==11)return null;const text=i=>cells[i].innerText.trim();const add=[...cells[4].querySelectorAll('button')].find(b=>b.innerText.trim()==='담기');return {code:text(0),name:text(1),pack:text(2),manufacturer:text(6),price:text(7),price_unit:'PACK',evidence:{fresh_list:true,source_consistent:true},cart_ready:!!add&&!add.disabled&&text(5)!=='품절',orderable:add&&!add.disabled?true:null,explicit_sold_out:/^품절$/.test(text(5))};}).filter(r=>r&&r.name);
+  const rows=[...table.querySelectorAll('tr')].map(tr=>{const cells=[...tr.children].filter(x=>x.tagName==='TD');if(cells.length!==11)return null;const text=i=>cellValue(cells[i]);const add=[...cells[4].querySelectorAll('button')].find(b=>b.innerText.trim()==='담기');return {code:text(0),name:text(1),pack:text(2),manufacturer:text(6),price:text(7),price_unit:'PACK',evidence:{fresh_list:true,source_consistent:true},cart_ready:!!add&&!add.disabled&&text(5)!=='품절',orderable:add&&!add.disabled?true:null,explicit_sold_out:/^품절$/.test(text(5))};}).filter(r=>r&&r.name);
   const empty=/검색(?:된)?\s*(?:결과|제품|상품|품목)?.{0,12}없|조회.{0,12}없/.test(table.innerText);
   if(!rows.length&&!empty)return reply({status:'TIMEOUT',rows:[],source_complete:false},'EMPTY_UNCONFIRMED');
   const count=table.parentElement?.innerText?.match(/총\s*([\d,]+)\s*(?:건|개)/);const total=count?Number(count[1].replaceAll(',','')):null;
@@ -211,13 +220,13 @@ async function searchPage(query,deadline=Date.now()+25000,prepared=false,expecte
  }finally{trace('ended',{changed,stable,polls,max_sleep_ms:maxSleep,table_connected:table.isConnected,button_disabled:button.disabled,loading:!!button.querySelector('.q-spinner')||button.classList.contains('q-btn--loading'),loading_seen:loadingSeen,past_deadline:Date.now()>=deadline});observer.disconnect();loadingObserver.disconnect();}
  }catch(error){if(globalThis.__centralSearchJob===jobGuard)globalThis.__centralBaekjeReady=false;return fail(error==='CANCELLED'?'CANCELLED':error==='DEADLINE'?'TIMEOUT':'FETCH_FAILED',error==='CANCELLED'?'CANCELLED':error==='DEADLINE'?'DEADLINE':error==='QUERY_CHANGED'?'QUERY_CHANGED':error==='NOTICE_BLOCKED'?'READY_MISSING':'INJECTION_ERROR');}
 }
-async function getTab(){const {baekjeTabId}=await chrome.storage.local.get('baekjeTabId');if(baekjeTabId){try{const t=await chrome.tabs.get(baekjeTabId);if(t.url?.startsWith('https://ibjp.co.kr/dist/'))return t;}catch{}}const t=await chrome.tabs.create({url:'https://ibjp.co.kr/dist/comOrd',active:false});await chrome.storage.local.set({baekjeTabId:t.id});for(let i=0;i<40;i++){await new Promise(r=>setTimeout(r,150));const n=await chrome.tabs.get(t.id);if(n.status==='complete')return n;}throw Error('load');}
+async function getTab(fresh=false){const {baekjeTabId}=await chrome.storage.local.get('baekjeTabId');if(baekjeTabId){try{const t=await chrome.tabs.get(baekjeTabId);if(t.url?.startsWith('https://ibjp.co.kr/dist/'))return t;}catch{}}const t=await chrome.tabs.create({url:fresh?'about:blank':'https://ibjp.co.kr/dist/comOrd',active:false});await chrome.storage.local.set({baekjeTabId:t.id});if(fresh)return t;for(let i=0;i<40;i++){await new Promise(r=>setTimeout(r,150));const n=await chrome.tabs.get(t.id);if(n.status==='complete')return n;}throw Error('load');}
 async function resetTab(id){await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{chrome.tabs.onUpdated.removeListener(listener);reject(Error('load'));},10000);function listener(tabId,info){if(tabId===id&&info.status==='complete'){clearTimeout(timer);chrome.tabs.onUpdated.removeListener(listener);resolve();}}chrome.tabs.onUpdated.addListener(listener);chrome.tabs.reload(id).catch(err=>{clearTimeout(timer);chrome.tabs.onUpdated.removeListener(listener);reject(err);});});}
-async function getSupplierTab(id){
- if(id==='BAEKJE')return getTab();
+async function getSupplierTab(id,fresh=false){
+ if(id==='BAEKJE')return getTab(fresh);
  const config=suppliers[id],stored=await chrome.storage.local.get(config.key);
  if(stored[config.key]){try{const tab=await chrome.tabs.get(stored[config.key]);const current=new URL(tab.url);if(current.origin===config.origin||(id==='THESHOP'&&current.origin==='https://www.shop.co.kr'&&current.pathname==='/front/intro/login'))return tab;}catch{}}
- const tab=await chrome.tabs.create({url:config.url,active:false});
+ const tab=await chrome.tabs.create({url:fresh&&id==='THESHOP'?'about:blank':config.url,active:false});
  await chrome.storage.local.set({[config.key]:tab.id});return tab;
 }
 function failure(code){const error=Error(code);error.code=code;return error;}
@@ -247,8 +256,19 @@ function navigate(tabId,action,deadline,owner){
   Promise.resolve().then(()=>{if(owner?.cancelled)throw failure('CANCELLED');return action();}).then(value=>{if(value?.action_status&&value.action_status!=='SEARCH_STARTED')done(failure(value.action_status));}).catch(error=>{if(error?.code==='CANCELLED')abort();/* navigation may destroy script */});
  });
 }
-async function pageScript(tabId,func,args){try{const [out]=await chrome.scripting.executeScript({target:{tabId},func,args});if(!out?.result)throw failure('FETCH_FAILED');return out.result;}catch(error){error.diagnostic_stage='inject';throw error;}}
-async function installGuard(tabId,supplier,job=running.get(supplier),requireWarm=false){if(!job||job.cancelled||running.get(supplier)!==job)throw failure('CANCELLED');job.tabId=tabId;await chrome.scripting.executeScript({target:{tabId},files:['product-core.js']});if(job.cancelled||running.get(supplier)!==job)throw failure('CANCELLED');const [installed]=await chrome.scripting.executeScript({target:{tabId},func:(id,requireWarm)=>{if(requireWarm&&globalThis.__centralBaekjeReady!==true)return false;globalThis.__centralSearchJob={id,cancelled:false};return true;},args:[job.id,requireWarm]});if(installed?.result!==true)throw failure('FETCH_FAILED');if(job.cancelled||running.get(supplier)!==job)throw failure('CANCELLED');}
+async function pageScript(tabId,func,args,immediate=false){try{const [out]=await chrome.scripting.executeScript({target:{tabId},func,args,...(immediate?{injectImmediately:true}:{})});if(!out?.result)throw failure('FETCH_FAILED');return out.result;}catch(error){error.diagnostic_stage='inject';throw error;}}
+async function installGuard(tabId,supplier,job=running.get(supplier),requireWarm=false){
+ const check=()=>{if(!job||job.cancelled||running.get(supplier)!==job)throw failure('CANCELLED');};
+ check();job.tabId=tabId;
+ const immediate=job.direct&&['BAEKJE','THESHOP','GEOPHARM'].includes(supplier)?{injectImmediately:true}:{};
+ await chrome.scripting.executeScript({target:{tabId},files:['product-core.js'],...immediate});check();
+ const [installed]=await chrome.scripting.executeScript({target:{tabId},...immediate,func:(id,warm)=>{
+  if(warm&&globalThis.__centralBaekjeReady!==true)return false;
+  globalThis.__centralSearchJob={id,cancelled:false};return true;
+ },args:[job.id,requireWarm]});
+ if(installed?.result!==true)throw failure('FETCH_FAILED');
+ check();
+}
 async function cancelRunning(supplier,expected){const job=running.get(supplier);if(!job||(expected&&job!==expected))return;if(job.cancelled)return job.recovery;job.cancelled=true;job.recovery=Promise.resolve().then(async()=>{if(job.tabId){try{await chrome.scripting.executeScript({target:{tabId:job.tabId},func:id=>{if(globalThis.__centralSearchJob?.id===id)globalThis.__centralSearchJob.cancelled=true;},args:[job.id]});}catch{}await recoverPageTab(supplier,job.tabId);}job.abort?.();});for(const abort of job.aborters||[])abort();await job.recovery;}
 // Keep a failed BA document quarantined without discarding its login tab.
 async function resetBaekjeTab(tabId,owner,deadline){
@@ -375,25 +395,48 @@ async function boksanQuery(tab,query,deadline){
 }
 async function newOrderDocument(id,tab,url,deadline,owner){
  const check=()=>{if(owner.cancelled||running.get(id)!==owner)throw failure('CANCELLED');if(Date.now()>=deadline)throw failure('TIMEOUT');};
- const matches=(a,b)=>{try{return new URL(a).href===new URL(b).href;}catch{return false;}};
+ const target=new URL(url);
+ const matches=value=>{
+  try{
+   const actual=new URL(value);
+   if(actual.origin!==target.origin||actual.pathname!==target.pathname)return false;
+   if(id!=='THESHOP')return actual.search===target.search;
+   return ['searchKey','searchVal'].every(key=>actual.searchParams.getAll(key).length===1&&actual.searchParams.get(key)===target.searchParams.get(key));
+  }catch{return false;}
+ };
  check();const current=await chrome.tabs.get(tab.id);
+ const marker=crypto.randomUUID();
  let previous;
- try{[previous]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>true,injectImmediately:true});}catch{/* Initial tab may not have committed yet. */}
+ try{[previous]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:value=>{globalThis.__onnuriPreviousDocument=value;return true;},args:[marker],injectImmediately:true});}catch{/* Initial tab may not have committed yet. */}
  check();
- if(matches(current.url,url))await chrome.tabs.reload(tab.id);
+ let loading=false,committed=false;
+ const updated=(tabId,info)=>{
+  if(tabId!==tab.id)return;
+  if(info.status==='loading'){loading=true;committed=false;}
+  if(loading&&info.status==='complete')committed=true;
+ };
+ chrome.tabs.onUpdated.addListener(updated);
+ try{
+ if(matches(current.url))await chrome.tabs.reload(tab.id,{bypassCache:true});
  else await chrome.tabs.update(tab.id,{url});
  for(;;){
   check();let probe;
-  try{[probe]=await chrome.scripting.executeScript({target:{tabId:tab.id},injectImmediately:true,func:()=>({href:location.href,ready:document.readyState!=='loading',login:!!document.querySelector('input[type=password]')})});}catch{/* A navigation can briefly remove the document. */}
+  try{[probe]=await chrome.scripting.executeScript({target:{tabId:tab.id},injectImmediately:true,func:value=>({href:location.href,old:globalThis.__onnuriPreviousDocument===value,ready:document.readyState!=='loading',login:!!document.querySelector('input[type=password]')}),args:[marker]});}catch{/* A navigation can briefly remove the document. */}
   check();
-  if(probe?.documentId&&probe.documentId!==previous?.documentId&&probe.result?.ready){
+  const newDocument=previous?.result===true?probe?.result?.old===false:
+    !!probe?.documentId&&!!previous?.documentId&&probe.documentId!==previous.documentId;
+  // If old-document injection was unavailable, require either an empty
+  // starting address or the actual loading/complete sequence we initiated.
+  const initialDocument=!previous&&(!current.url||current.url==='about:blank'||committed)&&!!probe?.documentId;
+  if((newDocument||initialDocument)&&probe?.result?.ready){
    const here=new URL(probe.result.href);
    if((id==='THESHOP'&&here.origin==='https://www.shop.co.kr'&&here.pathname==='/front/intro/login')||
       (here.origin===suppliers[id].origin&&probe.result.login))return 'LOGIN_REQUIRED';
-   if(matches(probe.result.href,url))return 'READY';
+   if(matches(probe.result.href))return 'READY';
   }
   await new Promise(resolve=>setTimeout(resolve,100));
  }
+ }finally{chrome.tabs.onUpdated.removeListener(updated);}
 }
 async function marketplaceQuery(id,tab,query,request,deadline,owner){
  const check=()=>{if(!owner||running.get(id)!==owner||owner.cancelled)throw failure('CANCELLED');if(Date.now()>=deadline)throw failure('TIMEOUT');};
@@ -420,8 +463,10 @@ async function marketplaceQuery(id,tab,query,request,deadline,owner){
   await installGuard(tab.id,id,owner);
  }
  check();
- const response=await pageScript(tab.id,id==='HMP'?readHmpResults:readTheShopResults,[query,request,deadline]);
- check();
+ if(id==='THESHOP')owner.searchStage='OPTIONS';
+ const response=await pageScript(tab.id,id==='HMP'?readHmpResults:readTheShopResults,[query,request,deadline],id==='THESHOP'&&owner.direct);
+ if(owner.cancelled||running.get(id)!==owner)throw failure('CANCELLED');
+ if(Date.now()>=deadline)return {status:'TIMEOUT',rows:[],search_stage:response.search_stage||owner.searchStage};
  return response;
 }
 async function collectSupplier(id,job){
@@ -432,7 +477,7 @@ async function collectSupplier(id,job){
  if(id==='SAMWON'&&owner){owner.samwonExpiresAt=deadline;owner.samwonTrace={stage:'SUPPLIER_TAB',mask:0,count:0};}
  try{
   if(job.wholesale_id!==id)throw failure('FETCH_FAILED');
-  const tab=await getSupplierTab(id);if(owner?.cancelled||running.get(id)!==owner)throw failure('CANCELLED');if(owner)owner.tabId=tab.id;
+  const tab=await getSupplierTab(id,!!owner?.direct);if(owner?.cancelled||running.get(id)!==owner)throw failure('CANCELLED');if(owner)owner.tabId=tab.id;
   const queries=id==='BAEKJE'&&job.request.kind==='SALE'&&/^타이레놀정500mg/i.test(job.request.context?.name||'')?['타이레놀',...job.queries.filter(q=>q!=='타이레놀')]:job.queries;
   for(const query of queries){
    stage='query';
@@ -440,27 +485,28 @@ async function collectSupplier(id,job){
    if(id==='BAEKJE'&&owner?.direct){
     // A fresh order document starts with an empty search. Its first real response
     // can be observed directly, without searching a random nonexistent product.
-    stage='order-document';
+    stage='order-document';owner.searchStage=stage;
     const current=await newOrderDocument(id,tab,suppliers.BAEKJE.url,deadline,owner);
     if(current==='LOGIN_REQUIRED')return {status:current,rows:[]};
     await installGuard(tab.id,id,owner);
-    stage='result-table';
-    response=await pageScript(tab.id,searchPage,[query,deadline,false,owner.id,true]);
+    stage='result-table';owner.searchStage=stage;
+    response=await pageScript(tab.id,searchPage,[query,deadline,false,owner.id,true],true);
    }else if(id==='BAEKJE')response=await baekjeQuery(tab,query,deadline);
    else if(id==='BOKSAN')response=await boksanQuery(tab,query,deadline);
-   else if(id==='HMP'||id==='THESHOP'){stage='search-document';response=await marketplaceQuery(id,tab,query,job.request,deadline,owner);}
+   else if(id==='HMP'||id==='THESHOP'){stage='search-document';if(owner)owner.searchStage=stage;response=await marketplaceQuery(id,tab,query,job.request,deadline,owner);}
    else {
     const collector={GEOYOUNG:searchGeoyoungPage,SEHWA:searchSehwaPage,SAMWON:searchSamwonPage,GEOPHARM:searchGeopharmPage}[id];
+    if(id==='GEOPHARM'&&owner)owner.searchStage='order-document';
     response=await boundedPageQuery(tab,query,deadline,collector,id,[job.request]);
    }   response={...response,query};if(response.status!=='NO_RESULT')break;
   }
-  if(Date.now()>=deadline)response={status:'TIMEOUT',rows:[]};
+  if(Date.now()>=deadline)response={status:'TIMEOUT',rows:[],search_stage:response.search_stage||response.diagnostic_stage||owner?.searchStage||stage};
  }catch(error){response={status:['LOGIN_REQUIRED','TIMEOUT'].includes(error.code)?error.code:'FETCH_FAILED',rows:[]};if(id==='BAEKJE')Object.assign(response,baekjeDiagnostic(error,'INJECT',error.code==='CANCELLED'?'CANCELLED':error.code==='TIMEOUT'?'DEADLINE':'INJECTION_ERROR',Date.now()-diagnosticStart));if(id==='GEOPHARM'){
   const message=String(error?.message||'');
   const reason=/permission|Cannot access contents|not allowed to access/i.test(message)?'SITE_ACCESS_DENIED':/frame.*(?:removed|not found)|No frame/i.test(message)?'FRAME_UNAVAILABLE':error?.name==='TypeError'?'TYPE_ERROR':error?.name==='ReferenceError'?'REFERENCE_ERROR':'OTHER_ERROR';
   response.diagnostic_stage=error.diagnostic_stage||stage;response.diagnostic_reason=reason;
  }if(id==='SAMWON')Object.assign(response,samwonDiagnostic(owner,Date.now()-diagnosticStart));}
- return {...response,search_stage:response.search_stage||response.diagnostic_stage||stage};
+ return {...response,search_stage:response.search_stage||response.diagnostic_stage||owner?.searchStage||stage};
 }
 async function handleSupplier(id,job,token){
  const diagnosticStart=Date.now(),owner=running.get(id),deadline=job.expires_at||Date.now()+25000;
@@ -545,6 +591,16 @@ async function openStaffSearch(message,sender){
 }
 function wake(){clearInterval(timer);timer=setInterval(poll,1800);poll();}
 importScripts('device-worker.js');
+chrome.runtime.onMessage.addListener((message,sender)=>{
+ if(message?.kind!=='supplier-search-stage'||sender.id!==chrome.runtime.id||sender.frameId!==0)return;
+ const {supplier,job,stage}=message;
+ const allowed=supplier==='THESHOP'?['OFFER']:supplier==='GEOPHARM'?['controls','initial-frames','list','detail']:[];
+ if(!allowed.includes(stage))return;
+ const owner=running.get(supplier);
+ if(!owner?.direct||owner.cancelled||owner.id!==job||owner.tabId!==sender.tab?.id)return;
+ let url;try{url=new URL(sender.url);}catch{return;}
+ if(url.origin===suppliers[supplier].origin&&url.pathname===(supplier==='THESHOP'?'/contents/search':'/pharmorder/order.php'))owner.searchStage=stage;
+});
 chrome.runtime.onMessage.addListener((m,sender,reply)=>{if(m?.kind==='search-start'){reply({accepted:wakeForSearch(sender)});return;}if(m?.kind==='open-supplier-search'){openStaffSearch(m,sender).then(reply,error=>reply({status:error?.code==='LOGIN_REQUIRED'?'LOGIN_REQUIRED':'FETCH_FAILED'}));return true;}if(m.kind==='samwon-progress'){recordSamwonProgress(m,sender);return;}if(m.kind==='wake')wake();if(m.kind==='pair'&&sender.url?.startsWith(BASE+'/connect')&&/^[a-f0-9]{64}$/.test(m.token||'')){chrome.storage.local.set({token:m.token}).then(()=>{wake();reply({paired:true});});return true;}});chrome.alarms.create('bridge',{periodInMinutes:.5});chrome.alarms.onAlarm.addListener(()=>{wake();});wake();
 
 

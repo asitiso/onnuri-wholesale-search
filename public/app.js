@@ -12,6 +12,10 @@ function armSetup(armed){
  try{if(armed)sessionStorage.setItem('onnuri-setup','pending');else sessionStorage.removeItem('onnuri-setup');}catch{}
 }
 function installed(){return !!document.documentElement?.dataset.onnuriExtension;}
+function extensionAtLeast(minor,patch){
+ const version=/^(\d+)\.(\d+)\.(\d+)$/.exec(document.documentElement?.dataset.onnuriExtension||'');
+ return !!version&&(Number(version[1])>0||Number(version[2])>minor||Number(version[2])===minor&&Number(version[3])>=patch);
+}
 function saveWaitingSearch(){
  if(!hosted||!state.request)return;
  try{sessionStorage.setItem('onnuri-waiting-search',JSON.stringify({product:state.selected?.id,request:state.request,input:$('query').value}));}catch{}
@@ -139,7 +143,7 @@ function render() {
   if(r.mode==='LIVE'&&r.observed_at&&['AVAILABLE','SOLD_OUT','MATCH_REVIEW','PRICE_ONLY','NO_RESULT'].includes(r.status))name.title='도매 응답 '+new Date(r.observed_at).toLocaleString('ko-KR');
   let status=labels[r.status]||'미확인';
   if(r.status==='TIMEOUT'&&r.search_stage){
-   const stages={'supplier-tab':'도매 탭 열기','order-document':'주문 화면 열기','search-document':'검색 화면 열기','result-table':'상품표 응답',OFFER:'판매처 상세',OPTIONS:'검색 목록',READY:'검색창 준비',RESULT_WAIT:'상품표 응답',SEARCH_CLICKED:'검색 응답'};
+   const stages={'supplier-tab':'도매 탭 열기','order-document':'주문 화면 열기','search-document':'검색 화면 열기','result-table':'상품표 응답',OFFER:'판매처 상세',OPTIONS:'검색 목록',READY:'검색창 준비',RESULT_WAIT:'상품표 응답',SEARCH_CLICKED:'검색 응답',controls:'검색창 준비','initial-frames':'주문 화면 준비',list:'검색 목록',detail:'상품 상세'};
    if(stages[r.search_stage])status='응답 지연 · '+stages[r.search_stage];
   }
   if(r.error_category==='CHROME_BRIDGE_NOT_CONNECTED')status='미확인 · Chrome 연결 필요';
@@ -179,7 +183,7 @@ function render() {
    button.setAttribute('data-cart-supplier',r.wholesale_id);button.setAttribute('data-cart-name',r.name);button.setAttribute('data-cart-item',JSON.stringify(r.cart_item));button.setAttribute('data-action-id',key);
    button.disabled=['added','pending','uncertain'].includes(stateText);
    qty.disabled=button.disabled;
-   button.onclick=e=>{if(document.documentElement?.dataset.onnuriExtension!=='0.9.0'){e.stopPropagation();const note=$('site-feedback');note.hidden=false;note.textContent='도매 연결에서 확장 0.9.0으로 갱신하고 이 검색 탭을 새로고침하세요.';}};
+   button.onclick=e=>{if(!extensionAtLeast(9,0)){e.stopPropagation();const note=$('site-feedback');note.hidden=false;note.textContent='도매 연결에서 확장을 갱신하고 이 검색 탭을 새로고침하세요.';}};
    group.append(qty,button);if(limits)group.append(element('small',limits,'confirmed-candidate'));actions.append(group);
   }else if(!mock && r.status==='AVAILABLE')actions.append(element('span','담을 포장·판매처 선택','muted'));
   const retryButton=element('button','재조회');retryButton.disabled=r.status==='LOADING';retryButton.onclick=()=>retry(r.wholesale_id);actions.append(retryButton);
@@ -254,7 +258,7 @@ document.addEventListener?.('onnuri-cart-message',event=>{
 });
 function setupControls(){
  const ready=installed();
- $('install-steps').hidden=ready&&document.documentElement.dataset.onnuriExtension==='0.9.0';
+ $('install-steps').hidden=ready&&extensionAtLeast(9,1);
  $('device-connect').hidden=!ready;$('device-accounts').hidden=!ready;
 }
 setupControls();
@@ -270,7 +274,7 @@ document.addEventListener?.('onnuri-channel',event=>{
  const wasOnline=Object.values(pcChannels).includes('CHROME_CONNECTED');
  pcChannels=value.channels;setupControls();
  const onlineCount=Object.values(pcChannels).filter(x=>x==='CHROME_CONNECTED').length;
- $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'');
+ $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,1)?' · 응답 지연 개선판 0.9.1로 확장을 갱신하세요.':'');
  if(hosted)$('device-connect').textContent=value.enabled?(onlineCount===8?'연결 다시 확인':'남은 '+(8-onlineCount)+'곳 접근 허용'):'8개 도매 연결';
  if(hosted&&setupArmed&&!value.enabled){document.dispatchEvent(new Event('onnuri-resume-install'));return;}
  if(value.enabled&&onlineCount)armSetup(false);

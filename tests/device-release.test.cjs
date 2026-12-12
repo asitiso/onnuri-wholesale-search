@@ -138,3 +138,76 @@ test('공개판은 설치 중 선택한 포장을 복원하고 허용된 도매�
  const other=page.searches.find(s=>s.supplier!=='BAEKJE');page.send('onnuri-result',{supplier:other.supplier,attempt:other.request.attempt,result:{status:'NO_RESULT'}});
  assert.equal(quantity().value,'3');
 });
+
+test('지연 도매만 한 개의 보조 창을 빌리고 직원의 검색 탭 선택과 각 도매 탭을 복원한다',async()=>{
+ const {createSearchViewport}=require('../chrome-extension/search-viewport.js');
+ const windows=new Map([[1,{id:1,focused:true,type:'normal'}]]);
+ const tabs=new Map(),created=[],selected=[],removed=[];
+ const anchorUrl='chrome-extension://unit-test/search-standby.html';
+ const stops=new Map();
+ let nextWindow=2,nextTab=50;
+ for(const id of [1,2,3,4,5])tabs.set(id,{id,windowId:1,index:id-1,active:id===1,groupId:-1});
+ const chrome={
+  runtime:{getURL:()=>anchorUrl},
+  storage:{local:{get:async key=>({[key]:Number(key)})}},
+  windows:{
+   async create(options){
+    assert.equal(options.focused,false);assert.equal(options.url,anchorUrl);
+    const win={id:nextWindow++,focused:false,type:'normal'};windows.set(win.id,win);created.push(win.id);
+    const anchor={id:nextTab++,windowId:win.id,index:0,url:anchorUrl,active:true};tabs.set(anchor.id,anchor);
+    return win;
+   },
+   async get(id){return {...windows.get(id),tabs:[...tabs.values()].filter(t=>t.windowId===id)};}
+  },
+  tabs:{
+   async get(id){if(!tabs.has(id))throw Error('closed');return {...tabs.get(id)};},
+   async query({windowId}){return [...tabs.values()].filter(t=>t.windowId===windowId);},
+   async move(id,{windowId,index}){
+    const tab=tabs.get(id);
+    if(windowId===1)assert.equal(tab.active,false,'only an inactive tab may return to the employee window');
+    Object.assign(tab,{windowId,index});
+   },
+   async update(id,properties){
+    const item=tabs.get(id);assert.deepEqual(properties,{active:true});assert.notEqual(item.windowId,1);
+    for(const tab of tabs.values())if(tab.windowId===item.windowId)tab.active=tab.id===id;
+    if(id<50){selected.push(id);setTimeout(()=>stops.get(id)(),5);}
+   },
+   async remove(id){removed.push(id);const win=tabs.get(id).windowId;tabs.delete(id);windows.delete(win);}
+  }
+ };
+ const watch=createSearchViewport(chrome,{delay:2,slice:35}),deadline=Date.now()+700;
+ for(const id of [1,2,3,4,5])stops.set(id,watch({tabId:id},String(id),deadline));
+ stops.get(4)(); // A fast supplier never needs this window.
+ tabs.get(5).pinned=true;
+ try{
+  while((selected.length!==2||!removed.length)&&Date.now()<deadline)await new Promise(r=>setTimeout(r,4));
+  assert.deepEqual(selected,[2,3]);assert.equal(created.length,1);assert.equal(removed.length,1);
+  assert.equal(tabs.get(1).active,true);assert.equal(windows.size,1);
+  assert.deepEqual([2,3].map(id=>[tabs.get(id).windowId,tabs.get(id).index]),[[1,1],[1,2]]);
+ }finally{for(const stop of stops.values())await stop();}
+});
+
+test('더샵은 새 문서와 정확한 검색어를 함께 확인하고 지연·취소 시 리스너를 해제한다',async()=>{
+ const worker=fs.readFileSync(path.join(__dirname,'../chrome-extension/worker.js'),'utf8');
+ const fn=worker.slice(worker.indexOf('async function newOrderDocument'),worker.indexOf('async function marketplaceQuery'));
+ const origin='https://the.shop.co.kr',url=origin+'/contents/search?searchKey=all&searchVal='+encodeURIComponent('확인 정');
+ async function run({href=url,old=false,cancel=false,prior=true,emit=true,login=false}={}){
+  let now=0,listener,updated=0,removed=0;const owner={cancelled:false};
+  const chrome={tabs:{get:async()=>({url}),onUpdated:{addListener:f=>listener=f,removeListener:f=>{assert.equal(f,listener);removed++;}},
+   reload:async(id,config)=>{assert.equal(config.bypassCache,true);updated++;if(emit){listener(id,{status:'loading'});listener(id,{status:'complete'});}if(cancel)owner.cancelled=true;}},
+   scripting:{executeScript:async()=>{if(!updated){if(!prior)throw Error('initial document unavailable');return [{result:true,documentId:'before'}];}
+    return [{documentId:old?'before':'after',result:{href,ready:true,old,login}}];}}};
+  const scope=vm.createContext({chrome,URL,crypto,Date:{now:()=>now},running:new Map([['THESHOP',owner]]),
+   suppliers:{THESHOP:{origin}},failure:code=>Object.assign(Error(code),{code}),setTimeout:f=>{now+=100;queueMicrotask(f);}});
+  vm.runInContext(fn,scope);
+  const status=await scope.newOrderDocument('THESHOP',{id:7},url,500,owner).catch(e=>e.code);
+  assert.equal(removed,1);return status;
+ }
+ assert.equal(await run({href:origin+'/contents/search?searchVal='+encodeURIComponent('확인 정')+'&searchKey=all#top'}),'READY');
+ assert.equal(await run({old:true}),'TIMEOUT');
+ assert.equal(await run({href:url+'&searchVal='+encodeURIComponent('다른약')}),'TIMEOUT');
+ assert.equal(await run({prior:false,emit:false}),'TIMEOUT');
+ assert.equal(await run({prior:false}),'READY');
+ assert.equal(await run({cancel:true}),'CANCELLED');
+ assert.equal(await run({href:'https://www.shop.co.kr/front/intro/login',login:true}),'LOGIN_REQUIRED');
+});

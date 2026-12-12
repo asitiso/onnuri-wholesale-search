@@ -25,6 +25,15 @@ async function staffTab(id,windowId){
 
 const directQueues=new Map();
 const newestDirect=new Map();
+function collectDirect(id,job,owner){
+ if(!['BAEKJE','GEOPHARM','THESHOP'].includes(id))return collectSupplier(id,job);
+ const stop=watchSearchViewport(owner,suppliers[id].key,job.expires_at);
+ let timer;
+ const limit=new Promise(resolve=>{
+  timer=setTimeout(()=>resolve({status:'TIMEOUT',rows:[],search_stage:owner.searchStage||'supplier-tab'}),Math.max(0,job.expires_at-Date.now()));
+ });
+ return Promise.race([collectSupplier(id,job),limit]).finally(()=>{clearTimeout(timer);return stop();});
+}
 async function directSearch(id,request){
  if(!Object.hasOwn(suppliers,id))throw Error('supplier');
  request=ProductCore.normalizeRequest(request);
@@ -40,10 +49,10 @@ async function directSearch(id,request){
   const job={id:owner.id,wholesale_id:id,request,queries:ProductCore.planQueries(request),expires_at:Date.now()+28000};
   running.set(id,owner);
   try{
-   let raw=await collectSupplier(id,job);
+   let raw=await collectDirect(id,job,owner);
    if(raw.status==='LOGIN_REQUIRED' && !owner.cancelled && await tryDeviceLogin(id)){
     job.expires_at=Date.now()+24000;
-    raw=await collectSupplier(id,job);
+    raw=await collectDirect(id,job,owner);
    }
    if(owner.cancelled)return {status:'CANCELLED'};
    if(raw.status==='OK'||raw.status==='NO_RESULT')await chrome.storage.local.remove('loginPending/'+id);
