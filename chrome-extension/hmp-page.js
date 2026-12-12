@@ -115,7 +115,7 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
     if (openForStaff && !filter) return {status:'OK',rows:[]};
     const targets = entries.filter(({row})=>{
       if (filter) return row.source_product_id === filter.source_id;
-      return !pack || ProductCore.packEqual(pack, ProductCore.parsePack(row.pack));
+      return !pack || (request.kind==='SALE'?ProductCore.salePackMatches(pack,row):ProductCore.packEqual(pack, ProductCore.parsePack(row.pack)));
     }).slice(0,filter ? 1 : byCode || pack ? 6 : 1);
     const fingerprint = row => JSON.stringify([row.name,row.pack,row.manufacturer]);
     const seen = entries.map(e=>fingerprint(e.row));

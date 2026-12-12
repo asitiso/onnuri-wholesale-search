@@ -93,7 +93,7 @@ var PortalCart=(()=>{
    const normal=value=>norm(value).replace(/밀리그[램람]/g,'mg');
    const options=all(document,'[class*="item_result_opt__"]').filter(option=>{
     const group=option.closest('[class*="item_inner__"]');
-    return enabled(option)&&normal(tx(part(group,'item_title')?.querySelector('strong')))===normal(t.name)&&
+    return enabled(option)&&normal(tx(part(group,'item_title')?.querySelector('strong')))===normal(t.list_name||t.name)&&
      tx(part(option,'item_name')).split(/\s+/).some((_word,i,words)=>normal(words.slice(i).join(' '))===normal(t.pack));
    });
    // TheShop sometimes lists several identical pack labels. Only a fresh

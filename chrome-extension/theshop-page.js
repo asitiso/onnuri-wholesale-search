@@ -38,21 +38,35 @@ async function readTheShopResults(query, request, deadline) {
     }
     // A visible option includes strength and selling pack. Read canonical fields from the detail.
     const wanted=request.package_filter || (request.kind==='SALE'?request.context?.pack:null);
+    const optionTitle=option=>text(part(option.closest('[class*="item_inner__"]'),'item_title')?.querySelector('strong'));
+    const optionParts=option=>{
+      const shown=text(part(option,'item_name'));
+      const tail=shown.match(/(?:^|\s)(\d+(?:\.\d+)?\s*(?:정|캡슐|포|병|매|개|관|T|C|EA|ml|밀리리터|g))\s*(?:\([^()]*\))?$/i);
+      return tail?{pack:shown.slice(tail.index).trim(),spec:shown.slice(0,tail.index).trim()}:null;
+    };
     const narrow=wanted?options.filter(o=>{
+      if(request.kind==='SALE'){
+        const parts=optionParts(o);
+        return parts&&ProductCore.salePackMatches(wanted,{...parts,name:optionTitle(o)});
+      }
       const value=text(part(o,'item_name'));
       const match=value.match(/(?:^|\s)(\d+(?:\.\d+)?)\s*(정|캡슐|포|병|매|개|관)\s*(?:\([^()]*\))?$/);
       return match && ProductCore.packEqual(wanted, ProductCore.parsePack(match[1]+match[2]));
     }):null;
     const active=()=>options.find(o=>[...o.parentElement.classList].some(k=>k.startsWith('item_active__')));
     const previous=active();
-    const normalized=s=>s.normalize('NFKC').replace(/밀리그[램람]/g,'mg').replace(/\s+/g,'').toLowerCase();
+    const normalized=s=>s.normalize('NFKC').replace(/밀리그[램람]/g,'mg').replace(/밀리리터/g,'ml').replace(/\s+/g,'').toLowerCase();
     const named=narrow?.filter(option=>{
       const title=text(part(option.closest('[class*="item_inner__"]'),'item_title')?.querySelector('strong'));
       return title && normalized(request.context?.name||query).startsWith(normalized(title));
     });
     const first=narrow?.length===1?narrow[0]:named?.length===1?named[0]:previous||(!wanted&&options.length===1?options[0]:null);
+    if(request.kind==='SALE'&&narrow&&!narrow.length&&options.every(o=>optionParts(o)&&optionTitle(o))){
+      const rows=options.slice(0,100).map(o=>({...optionParts(o),name:optionTitle(o),
+        manufacturer:text(part(o.closest('[class*="item_inner__"]'),'item_sub_name')),evidence:{fresh_list:true}}));
+      return {status:'OK',rows,source_complete:false,has_more:true};
+    }
     if(!first || (wanted && !narrow.includes(first)))return fail('FETCH_FAILED');
-    const optionTitle=option=>text(part(option.closest('[class*="item_inner__"]'),'item_title')?.querySelector('strong'));
     const choiceKey=option=>normalized(optionTitle(option))+'|'+normalized(text(part(option,'item_name')));
     const targets=[first],keys=new Set([choiceKey(first)]);
     if(byCode&&!wanted){
@@ -75,6 +89,7 @@ async function readTheShopResults(query, request, deadline) {
       if(!alreadyActive)target.click();
       const group=target.closest('[class*="item_inner__"]');
       const targetName=text(part(group,'item_title')?.querySelector('strong'));
+      const listMaker=text(part(group,'item_sub_name'));
       const targetOption=text(part(target,'item_name')),listCodes=(group?.innerText||'').split(/\s+/).filter(token=>/^\d{9}$/.test(token));
       if(!targetName||!targetOption)return fail('FETCH_FAILED');
       progress('OFFER');
@@ -91,10 +106,16 @@ async function readTheShopResults(query, request, deadline) {
           identity(targetOption).replace(/\([^()]*\)$/,'').endsWith(identity(pack)));
         const spec=data.get('규격');
         const namedDetail=name&&identity(targetName)===identity(name);
+        // Non-covered OTC products can have the contract manufacturer's name appended only in the detail.
+        const contractor=name.match(/\(([^()]*(?:바이오|제약|약품|생명과학))\)$/)?.[0];
+        const contractName=request.kind==='SALE'&&contractor&&identity(name.slice(0,-contractor.length))===identity(targetName)&&
+          ProductCore.saleMaker(listMaker)===ProductCore.saleMaker(manufacturer)&&!!listMaker&&!!spec&&
+          identity(targetOption)===identity(spec+pack);
         const separateDose=byCode&&code===query&&listCodes.length===1&&listCodes[0]===query&&name&&spec&&pack&&
           identity(targetName)===identity(name+spec)&&identity(targetOption)===identity(spec+pack);
         if(offers[0]!==oldOffer||offerSignature()!==oldSignature)changedOffers=true;
-        if(active()===target && (namedDetail||separateDose) && packAtEnd && manufacturer && (!byCode||code===query) &&
+        const sameSaleSpec=request.kind!=='SALE'||!optionParts(target)?.spec||!!spec&&identity(targetOption)===identity(spec+pack);
+        if(active()===target && (namedDetail||separateDose||contractName) && sameSaleSpec && packAtEnd && manufacturer && (!byCode||code===query) &&
             offers.length && changedOffers){
           for(const offer of offers){
             const seller=text(part(offer,'search-product-item_tit'));
@@ -108,7 +129,7 @@ async function readTheShopResults(query, request, deadline) {
             if(!seller)continue;
             // The vendor name belongs to this offer; the cart control is inspected only.
             const terms=text(offer),numberOf=pattern=>Number(terms.match(pattern)?.[1]?.replaceAll(',',''))||1;
-            rows.push({name:targetName,pack,manufacturer,seller,price,price_unit:'PACK',min_order:numberOf(/최소\s*([\d,]+)\s*개/),order_step:numberOf(/주문단위\s*([\d,]+)\s*개/),insurance_code:/^\d{9}$/.test(code||'')?code:'',
+            rows.push({name:contractName?name:targetName,...(contractName?{list_name:targetName}:{}),spec,pack,manufacturer,seller,price,price_unit:'PACK',min_order:numberOf(/최소\s*([\d,]+)\s*개/),order_step:numberOf(/주문단위\s*([\d,]+)\s*개/),insurance_code:/^\d{9}$/.test(code||'')?code:'',
               orderable:canAdd?true:null,cart_ready:canAdd,explicit_sold_out:sold,
               evidence:{fresh_list:true,source_consistent:true,detail_confirmed:true}});
           }
@@ -117,7 +138,10 @@ async function readTheShopResults(query, request, deadline) {
         await pause();
       }
     }
-    return collected.length?{status:'OK',rows:collected,source_complete:false,has_more:true}:fail('TIMEOUT');
+    const allSold=request.kind==='SALE'&&narrow?.length>0&&collected.length>0&&collected.every(row=>row.explicit_sold_out)&&
+      narrow.every(option=>choiceKey(option)===choiceKey(first)&&/(?:^|\s)품절(?:\s|$)/.test(text(option)));
+    return collected.length?{status:'OK',rows:collected,source_complete:false,has_more:true,
+      ...(allSold?{availability_basis:'ALL_LISTED_OPTIONS_SOLD'}:{})}:fail('TIMEOUT');
   }catch(error){return fail(['TIMEOUT','CANCELLED'].includes(error.message)?error.message:'FETCH_FAILED');}
 }
 if(typeof module!=='undefined')module.exports={readTheShopResults};
