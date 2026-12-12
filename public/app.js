@@ -73,7 +73,7 @@ function searchInput(){
  try{
   const matches=Engine.search(state.products,query);
   const product=matches.length===1&&!matches[0].suggestion?matches[0].product:null;
-  if(product?.type==='DISPENSE'){select(product);return;}
+  if(product?.type==='DISPENSE'||product?.type==='SALE'&&product.pack?.quantity){select(product);return;}
   if(matches.length>1&&matches.every(m=>m.product.type==='DISPENSE')&&!matches.some(m=>m.suggestion)){
    suggestions();$('notice').textContent='여러 조제약이 검색됐습니다. 목록에서 함량과 약품코드를 선택하세요.';return;
   }
@@ -163,8 +163,10 @@ function displayOffer(r){
  return choice?{...r,seller:choice.seller,price:r.package_offers?r.price:choice.price,cart_item:choice,offerIndex:index}:r;
 }
 function render() {
- const body=$('rows'), mock=$('mode').value==='mock', rows=[...state.results.values()].map(displayOffer);
+ const body=$('rows'), mock=$('mode').value==='mock';
  const request=state.request, isDispense=request.kind==='DISPENSE';
+ const observations=[...state.results.values()];
+ const rows=Core.corroborateSaleRows(request,observations,id=>!state.requests.get(id)?.candidate_filter).map(displayOffer);
  const comparable=rows.filter(r=>r.mode===(mock?'MOCK':'LIVE')&&r.status==='AVAILABLE'&&r.match_grade==='EXACT'&&Number.isFinite(r.price)&&r.price>0);
  // Only the same selected PMIT package can contribute to a cross-supplier comparison.
  const canCompare=request.kind==='SALE' && !!(request.package_filter||request.context?.pack) && comparable.length>=2 &&
@@ -380,7 +382,7 @@ document.addEventListener?.('onnuri-cart-message',event=>{
 });
 function setupControls(){
  const ready=installed();
- $('install-steps').hidden=ready&&extensionAtLeast(9,3);
+ $('install-steps').hidden=ready&&extensionAtLeast(9,4);
  $('device-connect').hidden=!ready;$('device-accounts').hidden=!ready;
 }
 setupControls();
@@ -396,7 +398,7 @@ document.addEventListener?.('onnuri-channel',event=>{
  const wasOnline=Object.values(pcChannels).includes('CHROME_CONNECTED');
  pcChannels=value.channels;setupControls();
  const onlineCount=Object.values(pcChannels).filter(x=>x==='CHROME_CONNECTED').length;
- $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,3)?' · 확장 0.9.3에서 도매의 포장과 사용기한 표기를 더 정확하게 확인합니다.':'');
+ $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,4)?' · 확장 0.9.4에서 도매의 포장과 사용기한 표기를 더 정확하게 확인합니다.':'');
  if(hosted)$('device-connect').textContent=value.enabled?(onlineCount===8?'연결 다시 확인':'남은 '+(8-onlineCount)+'곳 접근 허용'):'8개 도매 연결';
  if(hosted&&setupArmed&&!value.enabled){document.dispatchEvent(new Event('onnuri-resume-install'));return;}
  if(value.enabled&&onlineCount)armSetup(false);

@@ -186,6 +186,27 @@ test('다른 약의 캅셀·캡슐, 제형 생략, 복합 함량 표기와 보�
  assert.equal(engine.match({...p,name:'원제품서방정5mg'},{...other,name:'공급약속방정5밀리그람'}),'REVIEW');
 });
 
+test('판매약은 독립된 도매 두 곳의 원상품·포장 확인 후 각 도매의 자체 코드·제조사·포장가로 판정한다',()=>{
+ const p={name:'시험현탁액20포',manufacturer:'시험제약',type:'SALE',internal_code:'111222333',pack:{quantity:20,unit:'포'}};
+ const req=Core.fromProduct(p,{attempt:'sale',client_id:'pc'});
+ const raw={name:'시험현탁액',manufacturer:'(주)시험제약',pack:'15ml*20P',insurance_code:'123456789',orderable:true,price:1100,price_unit:'PACK',evidence:{fresh_list:true,source_consistent:true,detail_confirmed:true}};
+ const make=(supplier,row={})=>({status:'MATCH_REVIEW',mode:'LIVE',wholesale_id:supplier,candidates:[Core.candidate(supplier,{...raw,...row})]});
+ const seed1=make('BAEKJE'),seed2=make('THESHOP',{pack:'20포 (포)'}),target=make('BOKSAN',{name:'시험',pack:'20P',price:1700});
+ const resolve=(rows,query=req,allowed)=>Core.corroborateSaleRows(query,rows,allowed).at(-1);
+ assert.equal(resolve([seed1,target]).status,'MATCH_REVIEW');
+ assert.equal(resolve([seed1,seed2,target]).price,1700);
+ assert.equal(resolve([seed1,seed2,target]).confirmed_pack,'20P');
+ assert.equal(resolve([seed1,seed2,make('GEOYOUNG',{name:'시험현탁액(스틱) 20P 시험제약',pack:'20P'})]).status,'AVAILABLE');
+ assert.equal(resolve([seed1,seed2,make('SEHWA',{name:'시험현탁액 15ml',pack:'15ML/20P'})]).status,'AVAILABLE');
+ for(const changes of [{insurance_code:p.internal_code},{pack:'15mL*100P'},{pack:'20P*5EA'},{manufacturer:'다른제약'},{pack:'20ml*20P'},{name:'시험-F'},{name:'시험현탁액20ml'},{evidence:{fresh_list:false,source_consistent:true}}])
+  assert.equal(resolve([seed1,seed2,make('BOKSAN',{name:'시험',...changes})]).status,'MATCH_REVIEW');
+ assert.equal(resolve([seed1,seed2,target],req,id=>id!=='THESHOP').status,'MATCH_REVIEW');
+ assert.equal(resolve([seed1,seed2,{...target,candidates:[...target.candidates,...target.candidates]}]).status,'MATCH_REVIEW');
+ assert.equal(resolve([seed1,make('THESHOP',{insurance_code:'999888777'}),target]).status,'MATCH_REVIEW');
+ assert.equal(resolve([seed1,seed2,make('HMP',{name:'시험',evidence:{fresh_list:true,source_consistent:true}})]).status,'MATCH_REVIEW');
+ assert.equal(resolve([seed1,seed2,make('BOKSAN',{name:'시험',price:null,orderable:null})]).status,'MATCH_REVIEW');
+});
+
 test('기존 HMP 확장의 다음 포장은 해당 도매가 같은 코드·품목·포장을 새로 확인한 경우에만 표시한다',async()=>{
  const product={id:'rx',type:'DISPENSE',name:'검사약연질캡슐',code:'012345678'};
  const page=hostedPage(new Map(),product);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.1';
@@ -206,6 +227,35 @@ test('기존 HMP 확장의 다음 포장은 해당 도매가 같은 코드·품�
  const detail=page.get('rows').children[page.get('rows').children.indexOf(row)+1].children[0].children[0];
  detail.children[1].children[0].children.find(n=>n.textContent==='0.5mg/30C 포장 보기').onclick();
  assert.ok(page.searches.slice(-8).every(s=>s.request.package_filter.quantity===30&&s.request.package_filter.unit==='캡슐'&&!s.request.package_filter.content));
+});
+
+test('HMP가 판매처 행을 재사용해도 가격과 포장이 함께 갱신돼야 다음 포장을 공개한다',async()=>{
+ const {readHmpResults}=require('../chrome-extension/hmp-page.js'),code='123456789';
+ const run=(changeOffer,changeCode=false)=>{
+  let selected=0,offerIndex=0,now=0;
+  const node=label=>({get innerText(){return typeof label==='function'?label():label;},getClientRects:()=>[{}],getAttribute:()=>null,isConnected:true});
+  const products=[['검사약 5mg','30T',3010],['검사약정 5mg','90T',9030]],seller='공급사';
+  const rows=products.map(([name,pack],i)=>{
+   const link={...node(name),getAttribute:()=>"javascript:searchTwoStepList.searchSubList('"+i+"','"+(70+i)+"','name')",click:()=>{selected=i;if(changeOffer)offerIndex=i;}};
+   return {...node(name),id:'mainList'+i,cells:[node(''),node('제조사'),{querySelector:()=>link},node(pack),node(''),node('')]};
+  });
+  const headers='이미지|제조사|상품명|단위|일반가|구분'.split('|').map(node);
+  const table={...node(''),rows:[{cells:headers}],querySelectorAll:()=>rows};
+  const heading={...node(''),querySelector:s=>node(s==='.tx'?code:'2개 상품')};
+  const facts=[['제조사',()=>'제조사'],['단위',()=>products[selected][1]],['보험코드',()=>selected&&changeCode?'999999999':code]].map(([label,val])=>({...node(label),nextElementSibling:node(val)}));
+  const radio=node(''),stock={...node('12'),querySelectorAll:()=>[]};
+  const offer=node(()=>seller+' '+products[offerIndex][2]+' 12');
+  offer.cells=[node(''),node(seller),node(()=>String(products[offerIndex][2])),node(''),stock];offer.querySelector=()=>radio;
+  const parts={'#subListName':node(()=>products[selected][0]),'#selectedSeller':node(seller),'#selectedPrice':node(()=>String(products[offerIndex][2])),'#selectedStock':stock,
+   '#shoppitnCartBtn':{...node(''),textContent:'장바구니담기'},'#stockInputBox':node(''),'.tbl_supply .subListBody':offer};
+  const detail={...node(''),querySelector:s=>parts[s],querySelectorAll:s=>s==='#pInfo dt'?facts:[offer]};
+  const doc={getElementById:s=>s==='mainListTable'?table:detail,querySelector:()=>heading};
+  const page=vm.createContext({URL,ProductCore:Core,document:doc,location:new URL('https://www.hmpmall.co.kr/search/searchTwoStepList.do'),
+   Date:{now:()=>now},setTimeout:f=>{now+=100;queueMicrotask(f);return 1;}});
+  return vm.runInContext('('+readHmpResults.toString()+')("'+code+'",{kind:"DISPENSE"},10000)',page);
+ };
+ const valid=await run(true);assert.equal(valid.status,'OK');assert.deepEqual(Array.from(valid.rows,r=>r.price),[3010,9030]);
+ for(const result of [await run(false),await run(true,true)])assert.deepEqual(Array.from(result.rows,r=>r.price),[3010,null]);
 });
 
 test('더샵은 목록의 함량과 상세 규격, 보험코드, 지역·공장 재고를 함께 확인한다',async()=>{

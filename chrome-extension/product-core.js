@@ -167,6 +167,60 @@
   const wantedStrength=expected.strength?strengthOf(expected.strength):wanted.strength;const wantedForm=expected.form?identity(expected.form).form:wanted.form;if(wantedStrength&&wantedStrength!==got.strength)return false;if(wantedForm&&got.form&&wantedForm!==got.form)return false;
   const pack=r.package_filter||(r.kind==='SALE'?expected.pack:null);if(pack&&!packEqual(pack,c.package))return false;return true;
  }
+ function corroborateSaleRows(request,results,allowSeed=()=>true){
+  const ctx=request.context||{},pack=request.package_filter||ctx.pack,maker=company(ctx.manufacturer);
+  if(request.kind!=='SALE'||!pack||!maker||!ctx.name)return results;
+  const seeds=new Map(),contents=new Set();
+  if(pack.content)contents.add(pack.content);
+  function trustworthy(r,c){
+   return c.supplier===r.wholesale_id&&/^\d{9}$/.test(c.code_fields?.insurance_code)&&c.evidence?.fresh_list&&c.evidence.source_consistent&&
+    (!['HMP','THESHOP'].includes(r.wholesale_id)||c.evidence.detail_confirmed)&&
+    maker===company(c.raw_manufacturer)&&packEqual(pack,c.package);
+  }
+  for(const r of results){
+   if(r.mode!=='LIVE'||r.selected_candidate||!allowSeed(r.wholesale_id)||!['AVAILABLE','MATCH_REVIEW','PRICE_ONLY','SOLD_OUT'].includes(r.status))continue;
+   for(const c of r.candidates||[]){
+    if(!trustworthy(r,c)||!compatible(request,c))continue;
+    const code=c.code_fields.insurance_code;
+    if(!seeds.has(code))seeds.set(code,new Set());
+    seeds.get(code).add(r.wholesale_id);
+    if(c.package.content)contents.add(c.package.content);
+   }
+  }
+  if(seeds.size!==1||contents.size>1)return results;
+  const [[code,stations]]=seeds;
+  if(stations.size<2)return results;
+  const productName=v=>matchingName(string(v).replace(/(?:캅셀|캡셀|캅슐)/g,'캡슐')).name_key;
+  const base=productName(ctx.name);
+  const brand=base.replace(/(?:구강붕해정|서방정|연질캡슐|경질캡슐|현탁액|내복액|캡슐|시럽|연고|크림|정|액|산)$/,'');
+  const name=compact(ctx.name);
+  // Numeric amounts without units can be brand variants. Preserve them in the brand.
+  function sameLabel(c){
+   let label=compact(c.raw_name).replace(/밀리그[램람]/g,'mg').replace(/(?:캅셀|캡셀)/g,'캡슐');
+   label=label.replace(/\((?:스틱|병|포|ptp|foil|\d+배수로주문)\)/g,'');
+   if(label.endsWith(maker))label=label.slice(0,-maker.length);
+   const volume=label.match(/(\d+(?:\.\d+)?)ml(?=$|\d)/);
+   if(volume&&!name.includes(volume[0])){
+    if(!contents.has(Number(volume[1])+'ml'))return false;
+    label=label.replace(volume[0],'');
+   }
+   const candidateName=productName(label);
+   return candidateName===base||brand.length>=2&&candidateName===brand;
+  }
+  return results.map(r=>{
+   if(r.status!=='MATCH_REVIEW'||r.mode!=='LIVE'||r.review_reason||!allowSeed(r.wholesale_id))return r;
+   const eligible=(r.candidates||[]).filter(c=>trustworthy(r,c)&&c.code_fields.insurance_code===code&&
+    (!c.package.content||contents.has(c.package.content))&&sameLabel(c)&&
+    dispenseIdentity({context:{name:ctx.name,code}},c));
+   if(eligible.length!==1)return r;
+   const c=eligible[0],ordered=c.orderable===true&&!c.explicit_sold_out;
+   const price=c.price_unit==='PACK'&&Number.isFinite(c.price)&&c.price>0?c.price:null;
+   const sold=c.explicit_sold_out&&c.orderable!==true&&r.source_complete&&!r.has_more;
+   if(!ordered&&!sold&&price===null)return r;
+   return {...r,status:ordered?'AVAILABLE':sold?'SOLD_OUT':'PRICE_ONLY',match_grade:'EXACT',
+    price,confirmed_pack:c.raw_pack,cart_ready:ordered&&c.cart_ready,cart_item:ordered?cartItem(c):null,selected_source_id:c.source_id||null,seller:c.seller};
+  });
+ }
  function selectResult(r,supplier,result){const rows=Array.isArray(result.rows)?result.rows.slice(0,200):[],allCandidates=rows.filter(x=>x&&typeof x==='object').map(row=>candidate(supplier,row)),candidates=r.package_filter?allCandidates.filter(c=>packEqual(r.package_filter,c.package)):allCandidates;const full=result.source_complete===true&&!result.has_more&&(result.rows?.length||0)<=200&&(!Number.isInteger(result.total_count)||result.total_count===rows.length),filter=r.candidate_filter?.supplier===supplier?r.candidate_filter:null;
   const out={status:result.status,price:null,match_grade:'NONE',candidates,source_complete:full,has_more:!!result.has_more||!full,total_count:Number.isInteger(result.total_count)?result.total_count:full?rows.length:undefined,price_basis:'UNKNOWN'};
   if(!['OK','NO_RESULT'].includes(result.status))return {...out,candidates:[]};if(result.status==='NO_RESULT'&&rows.length)return {...out,status:'FETCH_FAILED',candidates:[]};
@@ -206,7 +260,7 @@
   const price=c.price_unit==='PACK'?c.price:null;
   if(price===null&&!c.explicit_sold_out&&c.orderable!==true)return filter?{...out,review_reason:'도매에서 선택한 상품의 주문 상태와 단가를 제공하지 않았습니다.'}:out;return {...out,match_grade:'EXACT',seller:c.seller,cart_ready:c.cart_ready,cart_item:cartItem(c),selected_source_id:c.source_id||null,price,status:c.explicit_sold_out?'SOLD_OUT':c.orderable===true?'AVAILABLE':'PRICE_ONLY',unit:null,selected_candidate:!!filter,...(filter?{confirmed_candidate:{name:c.raw_name,pack:c.raw_pack,manufacturer:c.raw_manufacturer}}:{})};
  }
- return {SUPPLIERS,normalizeRequest,fromProduct,planQueries,parsePack,identity,rowFingerprint,candidate,selectResult,dispenseIdentity,dispenseResult,packEqual,saleRowMatches,shopStock};
+ return {SUPPLIERS,normalizeRequest,fromProduct,planQueries,parsePack,identity,rowFingerprint,candidate,selectResult,dispenseIdentity,dispenseResult,corroborateSaleRows,packEqual,saleRowMatches,shopStock};
 });
 
 

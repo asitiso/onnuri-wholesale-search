@@ -119,6 +119,15 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
     }).slice(0,filter ? 1 : byCode || pack ? 6 : 1);
     const fingerprint = row => JSON.stringify([row.name,row.pack,row.manufacturer]);
     const seen = entries.map(e=>fingerprint(e.row));
+    const offerState=()=>[...detail.querySelectorAll('.tbl_supply .subListBody')].map(tr=>txt(tr)).join('|');
+    function nextDetailChange(){
+      if(typeof MutationObserver!=='function')return pause();
+      return new Promise(resolve=>{
+        const observer=new MutationObserver(finish),timer=setTimeout(finish,180);
+        function finish(){observer.disconnect();clearTimeout(timer);resolve();}
+        observer.observe(detail,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','disabled','checked']});
+      });
+    }
     for (const {row,link} of targets) {
       check();
       if (seen.filter(s=>s===fingerprint(row)).length !== 1) continue;
@@ -126,14 +135,16 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
       if (!value) {
         // A later click may replace the product facts and the offers separately.
         // Require new offer rows as well as the matching current detail.
-        const old = detail.querySelector('.tbl_supply .subListBody');
+        const old = detail.querySelector('.tbl_supply .subListBody'),oldOffers=offerState();
         if (changingOffer !== row.source_product_id) link.click();
-        const until = Math.min(deadline, Date.now()+2800);
+        const until = Math.min(deadline, Date.now()+(byCode?5500:2800));
+        let refreshed=false;
         while (Date.now()<until) {
           check();
-          if (changingOffer === row.source_product_id || !old || !old.isConnected || old !== detail.querySelector('.tbl_supply .subListBody')) value=read(row);
+          if(!refreshed)refreshed=!old||!old.isConnected||old!==detail.querySelector('.tbl_supply .subListBody')||offerState()!==oldOffers;
+          if (changingOffer === row.source_product_id || refreshed) value=read(row);
           if (value) break;
-          await pause();
+          await nextDetailChange();
         }
       }
       if (value) {
