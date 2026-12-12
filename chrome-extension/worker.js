@@ -52,7 +52,7 @@ function baekjeDiagnostic(value,stage,reason,elapsed){
 function validBaekjeDiagnostic(value){
  try{const safe=baekjeDiagnostic(value,'','',0);return !!safe.diagnostic_stage&&!!safe.diagnostic_reason&&Number.isInteger(value.diagnostic_elapsed_ms)&&value.diagnostic_elapsed_ms>=0&&value.diagnostic_elapsed_ms<=60000;}catch{return false;}
 }
-async function searchPage(query,deadline=Date.now()+25000,prepared=false,expectedJobId){
+async function searchPage(query,deadline=Date.now()+25000,prepared=false,expectedJobId,freshDocument=false){
  const jobGuard=globalThis.__centralSearchJob;
  const cancelled=()=>jobGuard?.cancelled||globalThis.__centralSearchJob!==jobGuard;
  // Temporary local-console diagnostics: timings/booleans only, never query,
@@ -120,7 +120,8 @@ async function searchPage(query,deadline=Date.now()+25000,prepared=false,expecte
  // products or a header-only document with no explicit empty result. An
  // already explicit empty table keeps its direct main-search path.
  // Neither the control products nor their prices escape.
- if(!prepared&&table.isConnected===true&&([...table.querySelectorAll('tr')].some(tr=>{const cells=[...tr.children].filter(cell=>cell.tagName==='TD');return cells.length===11&&cells[1].innerText.trim();})||!/검색(?:된)?\s*(?:결과|제품|상품|품목)?.{0,12}없|조회.{0,12}없/.test(table.innerText))){
+ const hasRows=()=>[...table.querySelectorAll('tr')].some(tr=>{const cells=[...tr.children].filter(cell=>cell.tagName==='TD');return cells.length===11&&cells[1].innerText.trim();});
+ if(!prepared&&table.isConnected===true&&(hasRows()||!(freshDocument&&!initialQuery)&&!/검색(?:된)?\s*(?:결과|제품|상품|품목)?.{0,12}없|조회.{0,12}없/.test(table.innerText))){
   guardQuery(initialQuery);
   const controlQuery='CENTRAL'+crypto.randomUUID().replaceAll('-','').slice(0,12);
   const preparation=await searchPage(controlQuery,deadline,true,expectedJobId);
@@ -372,13 +373,37 @@ async function boksanQuery(tab,query,deadline){
  }while(true);
  return {status:collected.length?'OK':'NO_RESULT',rows:collected,source_complete:true,has_more:false,total_count:collected.length};
 }
+async function newOrderDocument(id,tab,url,deadline,owner){
+ const check=()=>{if(owner.cancelled||running.get(id)!==owner)throw failure('CANCELLED');if(Date.now()>=deadline)throw failure('TIMEOUT');};
+ const matches=(a,b)=>{try{return new URL(a).href===new URL(b).href;}catch{return false;}};
+ check();const current=await chrome.tabs.get(tab.id);
+ let previous;
+ try{[previous]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:()=>true,injectImmediately:true});}catch{/* Initial tab may not have committed yet. */}
+ check();
+ if(matches(current.url,url))await chrome.tabs.reload(tab.id);
+ else await chrome.tabs.update(tab.id,{url});
+ for(;;){
+  check();let probe;
+  try{[probe]=await chrome.scripting.executeScript({target:{tabId:tab.id},injectImmediately:true,func:()=>({href:location.href,ready:document.readyState!=='loading',login:!!document.querySelector('input[type=password]')})});}catch{/* A navigation can briefly remove the document. */}
+  check();
+  if(probe?.documentId&&probe.documentId!==previous?.documentId&&probe.result?.ready){
+   const here=new URL(probe.result.href);
+   if((id==='THESHOP'&&here.origin==='https://www.shop.co.kr'&&here.pathname==='/front/intro/login')||
+      (here.origin===suppliers[id].origin&&probe.result.login))return 'LOGIN_REQUIRED';
+   if(matches(probe.result.href,url))return 'READY';
+  }
+  await new Promise(resolve=>setTimeout(resolve,100));
+ }
+}
 async function marketplaceQuery(id,tab,query,request,deadline,owner){
  const check=()=>{if(!owner||running.get(id)!==owner||owner.cancelled)throw failure('CANCELLED');if(Date.now()>=deadline)throw failure('TIMEOUT');};
  const byCode=request.kind==='DISPENSE'&&/^\d{9}$/.test(query);
  const target=new URL(suppliers[id].url);
  if(id==='THESHOP'){target.pathname='/contents/search';target.searchParams.set('searchKey','all');target.searchParams.set('searchVal',query);}
  check();
- await navigate(tab.id,()=>chrome.tabs.update(tab.id,{url:target.href}),deadline,owner);
+ if(id==='THESHOP'&&owner.direct){
+  if(await newOrderDocument(id,tab,target.href,deadline,owner)==='LOGIN_REQUIRED')return {status:'LOGIN_REQUIRED',rows:[]};
+ }else await navigate(tab.id,()=>chrome.tabs.update(tab.id,{url:target.href}),deadline,owner);
  check();
  let current=new URL((await chrome.tabs.get(tab.id)).url);
  if((id==='THESHOP' && current.origin==='https://www.shop.co.kr' && current.pathname==='/front/intro/login') ||
@@ -412,9 +437,18 @@ async function collectSupplier(id,job){
   for(const query of queries){
    stage='query';
    if(owner?.cancelled||running.get(id)!==owner)throw failure('CANCELLED');if(Date.now()>=deadline)throw failure('TIMEOUT');
-   if(id==='BAEKJE')response=await baekjeQuery(tab,query,deadline);
+   if(id==='BAEKJE'&&owner?.direct){
+    // A fresh order document starts with an empty search. Its first real response
+    // can be observed directly, without searching a random nonexistent product.
+    stage='order-document';
+    const current=await newOrderDocument(id,tab,suppliers.BAEKJE.url,deadline,owner);
+    if(current==='LOGIN_REQUIRED')return {status:current,rows:[]};
+    await installGuard(tab.id,id,owner);
+    stage='result-table';
+    response=await pageScript(tab.id,searchPage,[query,deadline,false,owner.id,true]);
+   }else if(id==='BAEKJE')response=await baekjeQuery(tab,query,deadline);
    else if(id==='BOKSAN')response=await boksanQuery(tab,query,deadline);
-   else if(id==='HMP'||id==='THESHOP')response=await marketplaceQuery(id,tab,query,job.request,deadline,owner);
+   else if(id==='HMP'||id==='THESHOP'){stage='search-document';response=await marketplaceQuery(id,tab,query,job.request,deadline,owner);}
    else {
     const collector={GEOYOUNG:searchGeoyoungPage,SEHWA:searchSehwaPage,SAMWON:searchSamwonPage,GEOPHARM:searchGeopharmPage}[id];
     response=await boundedPageQuery(tab,query,deadline,collector,id,[job.request]);
@@ -426,7 +460,7 @@ async function collectSupplier(id,job){
   const reason=/permission|Cannot access contents|not allowed to access/i.test(message)?'SITE_ACCESS_DENIED':/frame.*(?:removed|not found)|No frame/i.test(message)?'FRAME_UNAVAILABLE':error?.name==='TypeError'?'TYPE_ERROR':error?.name==='ReferenceError'?'REFERENCE_ERROR':'OTHER_ERROR';
   response.diagnostic_stage=error.diagnostic_stage||stage;response.diagnostic_reason=reason;
  }if(id==='SAMWON')Object.assign(response,samwonDiagnostic(owner,Date.now()-diagnosticStart));}
- return response;
+ return {...response,search_stage:response.search_stage||response.diagnostic_stage||stage};
 }
 async function handleSupplier(id,job,token){
  const diagnosticStart=Date.now(),owner=running.get(id),deadline=job.expires_at||Date.now()+25000;

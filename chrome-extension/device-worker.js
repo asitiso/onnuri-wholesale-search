@@ -47,7 +47,9 @@ async function directSearch(id,request){
    }
    if(owner.cancelled)return {status:'CANCELLED'};
    if(raw.status==='OK'||raw.status==='NO_RESULT')await chrome.storage.local.remove('loginPending/'+id);
-   return ProductCore.selectResult(request,id,boundResponse(raw));
+   const selected=ProductCore.selectResult(request,id,boundResponse(raw));
+   if(raw.status==='TIMEOUT'&&raw.search_stage)selected.search_stage=raw.search_stage;
+   return selected;
   }finally{if(running.get(id)===owner)running.delete(id);}
  });
  directQueues.set(id,run);
@@ -82,23 +84,90 @@ async function deviceMessage(message,sender){
  return {ok:false};
 }
 const basketActions=new Map(),cartInFlight=new Set();
+const cartRoutes={HMP:'https://www.hmpmall.co.kr/order/shoppingCart.do?pageDtlNum=SKY00005',THESHOP:'https://the.shop.co.kr/order/cart'};
+async function cartScript(tabId,func,args){
+ const [out]=await chrome.scripting.executeScript({target:{tabId},func,args});
+ return out?.result;
+}
+async function checkOfficialCart(tabId,id,item,before,quantity){
+ await chrome.scripting.executeScript({target:{tabId},files:['portal-cart.js']});
+ const result=await cartScript(tabId,async(id,item,before,quantity)=>{
+  const end=Date.now()+6500;
+  do{
+   const n=PortalCart.readCart(id,item);
+   if(Number.isSafeInteger(n)&&(before===null||n===before+quantity))return n;
+   await new Promise(resolve=>setTimeout(resolve,220));
+  }while(Date.now()<end);
+  return null;
+ },[id,item,before,quantity]);
+ return Number.isSafeInteger(result)?result:null;
+}
+async function openCartReceipt(id){
+ const url=cartRoutes[id],tab=await chrome.tabs.create({url,active:false});
+ try{
+  const until=Date.now()+8000;
+  while(Date.now()<until){const current=await chrome.tabs.get(tab.id);
+   if(current.status==='complete'&&current.url&&new URL(current.url).origin===new URL(url).origin&&new URL(current.url).pathname===new URL(url).pathname)return tab.id;
+   await new Promise(resolve=>setTimeout(resolve,160));
+  }
+ }catch{/* Close only this task's read-only cart tab. */}
+ await chrome.tabs.remove(tab.id).catch(()=>{});return null;
+}
 async function addStaffCart(message,sender){
- if(!staffOrigin(sender)||message.supplier!=='BAEKJE'||!Number.isInteger(message.quantity)||message.quantity<1||message.quantity>999||typeof message.actionId!=='string'||!/^[\w-]{8,100}$/.test(message.actionId))return {status:'NOT_SUBMITTED'};
+ if(!staffOrigin(sender)||!Object.hasOwn(suppliers,message.supplier)||!Number.isInteger(message.quantity)||message.quantity<1||message.quantity>999||typeof message.actionId!=='string'||!/^[\w-]{8,100}$/.test(message.actionId))return {status:'NOT_SUBMITTED'};
  const key=sender.tab.id+'/'+message.actionId;
  if(basketActions.has(key))return basketActions.get(key);
  if(cartInFlight.has(message.supplier)||running.has(message.supplier))return {status:'NOT_SUBMITTED',reason:'도매 조회가 끝난 후 다시 누르세요.'};
  const task=(async()=>{
   cartInFlight.add(message.supplier);
+  let cartTab=null,submitted=false;
   try{
-   const config=suppliers.BAEKJE,settings=await chrome.storage.local.get([config.key,'deviceEnabled','token']);
+   const id=message.supplier,config=suppliers[id],settings=await chrome.storage.local.get([config.key,'deviceEnabled','token']);
    if(!settings.deviceEnabled&&!settings.token)return {status:'NOT_SUBMITTED',reason:'먼저 이 PC의 도매를 연결하세요.'};
    const tabId=settings[config.key];
    if(!Number.isInteger(tabId))return {status:'NOT_SUBMITTED',reason:'현재 상품을 다시 조회하세요.'};
    const tab=await chrome.tabs.get(tabId);
-   if(new URL(tab.url).origin!==config.origin)return {status:'NOT_SUBMITTED',reason:'백제 로그인을 확인하세요.'};
-   const [res]=await chrome.scripting.executeScript({target:{tabId},func:addBaekjeCart,args:[message.item,message.quantity,message.actionId]});
-   return res?.result||{status:'SUBMIT_UNVERIFIED'};
-  }catch{return {status:'SUBMIT_UNVERIFIED'};}finally{cartInFlight.delete(message.supplier);}
+   if(new URL(tab.url).origin!==config.origin)return {status:'NOT_SUBMITTED',reason:'해당 도매 로그인을 확인하세요.'};
+   const storageKey='cart-action/'+key,ledger=chrome.storage.session;
+   if(ledger&&(await ledger.get(storageKey))[storageKey])return {status:'SUBMIT_UNVERIFIED'};
+   const record=async()=>{if(ledger)await ledger.set({[storageKey]:true});submitted=true;};
+   const {item,quantity,actionId}=message;let result;
+   if(id==='BAEKJE'){
+    await record();
+    result=await cartScript(tabId,addBaekjeCart,[item,quantity,actionId]);
+   }else{
+    let before=null;
+    if(cartRoutes[id]){
+     cartTab=await openCartReceipt(id);
+     if(!cartTab)return {status:'NOT_SUBMITTED',reason:'도매 장바구니를 열 수 없습니다.'};
+     before=await checkOfficialCart(cartTab,id,item,null,quantity);
+     if(before===null)return {status:'NOT_SUBMITTED',reason:'도매 장바구니의 기존 상품 수량을 확인하지 못했습니다.'};
+    }
+    await chrome.scripting.executeScript({target:{tabId},files:['portal-cart.js']});
+    if(id==='SEHWA'||id==='HMP'){
+     // These portals can display a native acknowledgement after adding a line.
+     // Let staff handle it in the actual portal. Never close an unknown dialog.
+     await chrome.tabs.update(tabId,{active:true});
+    }
+    await record();
+    result=await cartScript(tabId,(id,item,q,action,b)=>PortalCart.submit(id,item,q,action,b,false),[id,item,quantity,actionId,before]);
+    if(id==='SEHWA'&&result?.status==='SUBMITTED'){
+     const after=await checkOfficialCart(tabId,id,item,result.before,quantity);
+     if(after===result.before+quantity)result={status:'ADDED',before:result.before,after,quantity};
+    }else if(result?.status==='SUBMITTED'&&cartTab){
+     // The search click and the seller's server response can complete separately.
+     // Refresh a dedicated read-only cart; never dispatch the add action twice.
+     for(let i=0;i<2;i++){
+      await resetTab(cartTab);
+      const after=await checkOfficialCart(cartTab,id,item,before,quantity);
+      if(after===before+quantity){result={status:'ADDED',before,after,quantity};break;}
+     }
+    }
+   }
+   if(result?.status==='NOT_SUBMITTED'&&ledger)await ledger.remove(storageKey);
+   return result?.status==='ADDED'||result?.status==='NOT_SUBMITTED'?result:{status:'SUBMIT_UNVERIFIED'};
+  }catch{return submitted?{status:'SUBMIT_UNVERIFIED'}:{status:'NOT_SUBMITTED',reason:'도매 연결을 다시 확인하세요.'};}
+  finally{if(cartTab)await chrome.tabs.remove(cartTab).catch(()=>{});cartInFlight.delete(message.supplier);}
  })();
  basketActions.set(key,task);
  if(basketActions.size>128)basketActions.delete(basketActions.keys().next().value);

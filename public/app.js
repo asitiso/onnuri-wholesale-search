@@ -4,6 +4,7 @@ const hosted=globalThis.location?.origin==='https://onnuri-wholesale-search.verc
 let pcChannels={};
 const cartStates=new Map();
 const cartQuantities=new Map();
+const selectedSellers=new Map();
 let setupArmed=false;
 try{setupArmed=sessionStorage.getItem('onnuri-setup')==='pending';}catch{}
 function armSetup(armed){
@@ -115,8 +116,13 @@ function siteAction(supplier, result) {
  };
  return link;
 }
+function displayOffer(r){
+ if(!r.cart_offers?.length)return r;
+ const index=selectedSellers.get(state.attempts.get(r.wholesale_id)+'-'+r.wholesale_id)||0,choice=r.cart_offers[index];
+ return choice?{...r,seller:choice.seller,price:choice.price,cart_item:choice,offerIndex:index}:r;
+}
 function render() {
- const body=$('rows'), mock=$('mode').value==='mock', rows=[...state.results.values()];
+ const body=$('rows'), mock=$('mode').value==='mock', rows=[...state.results.values()].map(displayOffer);
  const request=state.request, isDispense=request.kind==='DISPENSE';
  const comparable=rows.filter(r=>r.mode===(mock?'MOCK':'LIVE')&&r.status==='AVAILABLE'&&r.match_grade==='EXACT'&&Number.isFinite(r.price)&&r.price>0);
  // Only the same selected PMIT package can contribute to a cross-supplier comparison.
@@ -132,6 +138,10 @@ function render() {
   if(r.selected_candidate&&r.confirmed_candidate)name.append(element('small',r.confirmed_candidate.name+' · '+r.confirmed_candidate.pack,'confirmed-candidate'));
   if(r.mode==='LIVE'&&r.observed_at&&['AVAILABLE','SOLD_OUT','MATCH_REVIEW','PRICE_ONLY','NO_RESULT'].includes(r.status))name.title='도매 응답 '+new Date(r.observed_at).toLocaleString('ko-KR');
   let status=labels[r.status]||'미확인';
+  if(r.status==='TIMEOUT'&&r.search_stage){
+   const stages={'supplier-tab':'도매 탭 열기','order-document':'주문 화면 열기','search-document':'검색 화면 열기','result-table':'상품표 응답',OFFER:'판매처 상세',OPTIONS:'검색 목록',READY:'검색창 준비',RESULT_WAIT:'상품표 응답',SEARCH_CLICKED:'검색 응답'};
+   if(stages[r.search_stage])status='응답 지연 · '+stages[r.search_stage];
+  }
   if(r.error_category==='CHROME_BRIDGE_NOT_CONNECTED')status='미확인 · Chrome 연결 필요';
   if(r.status==='MATCH_REVIEW')status='미확인 · 상품 선택';
   if(r.review_reason)status=r.review_reason;
@@ -144,19 +154,34 @@ function render() {
   if(canCompare&&comparable.includes(r))delta.textContent=r.price===minimum?'최저가':'+'+(r.price-minimum).toLocaleString('ko-KR')+'원';
   tr.append(delta);
   const actions=element('td',undefined,'row-actions');
-  if(!mock&&r.wholesale_id==='BAEKJE'&&r.cart_item){
-   const key=state.attempts.get(r.wholesale_id)+'-'+r.wholesale_id;
+  if(!mock&&r.cart_item){
+   const attemptKey=state.attempts.get(r.wholesale_id)+'-'+r.wholesale_id;
+   const key=r.cart_offers?.length?attemptKey+'-'+(r.offerIndex||0):attemptKey;
+   if(r.cart_offers?.length){
+    const sellers=element('select');sellers.setAttribute('aria-label',r.name+' 장바구니 판매처');
+    r.cart_offers.forEach((offer,index)=>{
+     const option=element('option',offer.seller+' '+offer.price.toLocaleString('ko-KR')+'원'+(offer.min_order>1?' · 최소 '+offer.min_order+'포장':''));
+     option.value=String(index);sellers.append(option);
+    });
+    sellers.value=String(r.offerIndex||0);sellers.onchange=()=>{
+     selectedSellers.set(attemptKey,Number(sellers.value));if(selectedSellers.size>128)selectedSellers.delete(selectedSellers.keys().next().value);render();
+    };actions.append(sellers);
+   }
    const group=element('span',undefined,'cart-entry'),qty=element('input');
-   qty.type='number';qty.min='1';qty.max='999';qty.step='1';qty.value=cartQuantities.get(key)??'1';qty.setAttribute('aria-label','백제 담을 포장 수량');
+   const min=r.cart_item.min_order||1,step=r.cart_item.order_step||1;
+   qty.type='number';qty.min=String(min);qty.max='999';qty.step=String(step);
+   const limits=min>1||step>1?'최소 '+min+'포장 · '+step+'포장 단위':'';
+   qty.value=cartQuantities.get(key)??(limits?'':'1');qty.placeholder=limits?'수량':'1';qty.title=limits||'포장 수량';
+   qty.setAttribute('aria-label',r.name+' 담을 포장 수량');
    qty.oninput=()=>{cartQuantities.set(key,qty.value);if(cartQuantities.size>128)cartQuantities.delete(cartQuantities.keys().next().value);};
    const stateText=cartStates.get(key);
    const button=element('button',stateText==='added'?'담김':stateText==='pending'?'확인 중':stateText==='uncertain'?'장바구니 확인':'담기');button.type='button';
-   button.setAttribute('data-cart-supplier',r.wholesale_id);button.setAttribute('data-cart-item',JSON.stringify(r.cart_item));button.setAttribute('data-action-id',key);
+   button.setAttribute('data-cart-supplier',r.wholesale_id);button.setAttribute('data-cart-name',r.name);button.setAttribute('data-cart-item',JSON.stringify(r.cart_item));button.setAttribute('data-action-id',key);
    button.disabled=['added','pending','uncertain'].includes(stateText);
    qty.disabled=button.disabled;
-   button.onclick=()=>{if(document.documentElement?.dataset.onnuriExtension!=='0.8.2'){const note=$('site-feedback');note.hidden=false;note.textContent='도매 연결에서 전용 확장 0.8.2을 설치하거나 새로고침하세요.';}};
-   group.append(qty,button);actions.append(group);
-  }else if(!mock && r.status==='AVAILABLE')actions.append(element('span','도매몰에서 담기','muted'));
+   button.onclick=e=>{if(document.documentElement?.dataset.onnuriExtension!=='0.9.0'){e.stopPropagation();const note=$('site-feedback');note.hidden=false;note.textContent='도매 연결에서 확장 0.9.0으로 갱신하고 이 검색 탭을 새로고침하세요.';}};
+   group.append(qty,button);if(limits)group.append(element('small',limits,'confirmed-candidate'));actions.append(group);
+  }else if(!mock && r.status==='AVAILABLE')actions.append(element('span','담을 포장·판매처 선택','muted'));
   const retryButton=element('button','재조회');retryButton.disabled=r.status==='LOADING';retryButton.onclick=()=>retry(r.wholesale_id);actions.append(retryButton);
   const supplier=state.suppliers.find(s=>s.id===r.wholesale_id);
   if(!mock&&supplier?.site_url)actions.append(siteAction(supplier,r));
@@ -229,7 +254,7 @@ document.addEventListener?.('onnuri-cart-message',event=>{
 });
 function setupControls(){
  const ready=installed();
- $('install-steps').hidden=ready&&document.documentElement.dataset.onnuriExtension==='0.8.2';
+ $('install-steps').hidden=ready&&document.documentElement.dataset.onnuriExtension==='0.9.0';
  $('device-connect').hidden=!ready;$('device-accounts').hidden=!ready;
 }
 setupControls();

@@ -23,6 +23,28 @@ test('부분 목록의 판매처는 현재 상품·포장과 담기 가능을 �
  assert.equal(observation('THESHOP',[{...offer,explicit_sold_out:true}],false).status,'MATCH_REVIEW');
  assert.equal(observation('THESHOP',[{...offer,evidence:row.evidence}],false).status,'MATCH_REVIEW');
 });
+test('동일 포장의 판매처별 가격과 최소 수량을 보존하고 다른 포장을 담기 대상에서 제외한다',()=>{
+ const make=(seller,price,min_order,pack='10정')=>({...row,name:'타이레놀정500mg',pack,seller,price,min_order,order_step:min_order,evidence:{...row.evidence,detail_confirmed:true}});
+ for(const supplier of ['THESHOP','HMP']){
+  const result=observation(supplier,[make('20포장 업체',2000,20),make('1포장 업체',2010,1),make('다른 포장',1000,1,'30정')],false);
+  assert.equal(result.cart_item.min_order,20);
+  assert.deepEqual(result.cart_offers.map(c=>[c.seller,c.price,c.min_order||1,c.order_step||1]),[['20포장 업체',2000,20,20],['1포장 업체',2010,1,1]]);
+ }
+});
+test('HMP는 공동 표시된 판매처·상품코드·제조사·포장·단가를 대조해 실제 수량을 읽는다',()=>{
+ const text=s=>({innerText:s}),item={seller:'티제이팜',source_id:'123456',name:'검사용정',manufacturer:'검사제약',pack:'10T',price:2500};
+ const link={innerText:'검사용정',getAttribute:()=>"Javascript:Util.searchProductMasterId('123456','검사용정','123','');"};
+ const description=text('제조사:검사제약 / 단위:10T');
+ const cells=[{},{},{querySelector:s=>s==='a'?link:description},text('2,500원'),{classList:{contains:c=>c==='num'},querySelector:()=>({value:'2'})},{},{},{},{}];
+ const group={rows:[{innerText:'상품정보 상품금액 수량(재고)',cells:[]},{cells}],previousElementSibling:{querySelector:()=>text('티제이팜&온라인팜 (☎)')}};
+ const form={querySelectorAll:()=>[group]},ctx=vm.createContext({location:{origin:'https://www.hmpmall.co.kr',pathname:'/order/shoppingCart.do'},document:{querySelector:()=>form}});
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'../chrome-extension/portal-cart.js'),'utf8'),ctx);
+ assert.equal(ctx.PortalCart.readCart('HMP',item),2);
+ assert.equal(ctx.PortalCart.readCart('HMP',{...item,manufacturer:'다른 제약'}),null);
+ assert.equal(ctx.PortalCart.readCart('HMP',{...item,pack:'30T'}),null);
+ assert.equal(ctx.PortalCart.readCart('HMP',{...item,price:2000}),null);
+ assert.equal(ctx.PortalCart.readCart('HMP',{...item,seller:'별도판매처'}),0);
+});
 test('직원이 고른 후보는 새로 확인한 가격을 상품명과 구분해 표시하고 다른 포장·오래된 응답을 거절한다',()=>{
  const specific={...row,name:'표기차이정 500mg',manufacturer:'검사용 제조사',pack:'10T'};
  const requestFor=c=>({...request,candidate_filter:{supplier:'SAMWON',row_fingerprint:Core.rowFingerprint(c)}});

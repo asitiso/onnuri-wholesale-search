@@ -1,6 +1,7 @@
 async function readTheShopResults(query, request, deadline) {
   const guard=globalThis.__centralSearchJob;
-  const fail=status=>({status,rows:[],source_complete:false});
+  let phase='OPTIONS';
+  const fail=status=>({status,rows:[],source_complete:false,search_stage:phase});
   const vis=e=>!!e?.getClientRects().length;
   const text=e=>(e?.innerText || '').replace(/\s+/g,' ').trim();
   const part=(root,key)=>root?.querySelector('[class*="'+key+'__"]');
@@ -31,16 +32,25 @@ async function readTheShopResults(query, request, deadline) {
       return match && ProductCore.packEqual(wanted, ProductCore.parsePack(match[1]+match[2]));
     });
     const active=()=>options.find(o=>[...o.parentElement.classList].some(k=>k.startsWith('item_active__')));
-    const previous=active(),target=narrow?.length===1?narrow[0]:previous;
+    const previous=active();
+    const normalized=s=>s.normalize('NFKC').replace(/밀리그[램람]/g,'mg').replace(/\s+/g,'').toLowerCase();
+    const named=narrow?.filter(option=>{
+      const title=text(part(option.closest('[class*="item_inner__"]'),'item_title')?.querySelector('strong'));
+      return title && normalized(request.context?.name||query).startsWith(normalized(title));
+    });
+    const target=narrow?.length===1?narrow[0]:named?.length===1?named[0]:previous;
     if(!target || (wanted && !narrow.includes(target)))return fail('FETCH_FAILED');
     const getOffers=()=>all(document,'search-product-item_pro_opt');
-    const oldOffer=getOffers()[0];
+    const offerSignature=()=>getOffers().map(o=>[text(part(o,'search-product-item_tit')),text(part(o,'search-product-item_price_box')),text(part(o,'search-product-item_inventory'))].join('|')).join('\n');
+    const oldOffer=getOffers()[0],oldSignature=offerSignature();
+    let changedOffers=!oldOffer||previous===target;
     // Verify the opened option at detail time; a change can replace suppliers asynchronously.
     if(target!==previous)target.click();
     const group=target.closest('[class*="item_inner__"]');
     const targetName=text(part(group,'item_title')?.querySelector('strong'));
     const targetOption=text(part(target,'item_name'));
     if(!targetName||!targetOption)return fail('FETCH_FAILED');
+    phase='OFFER';
     for(;;){
       check();
       const view=part(document,'search-product_txt_box');
@@ -51,8 +61,9 @@ async function readTheShopResults(query, request, deadline) {
       const offers=getOffers(), rows=[];
       const packAtEnd=pack && (identity(targetOption).endsWith(identity(pack))||
         identity(targetOption).replace(/\([^()]*\)$/,'').endsWith(identity(pack)));
+      if(offers[0]!==oldOffer||offerSignature()!==oldSignature)changedOffers=true;
       if(active()===target && identity(targetName)===identity(name) && packAtEnd && manufacturer && (!byCode||code===query) &&
-          offers.length && (!oldOffer||target===previous||offers[0]!==oldOffer)){
+          offers.length && changedOffers){
         for(const offer of offers){
           const seller=text(part(offer,'search-product-item_tit'));
           const val=text(part(part(offer,'search-product-item_price_box'),'search-product-item_won'));
@@ -64,7 +75,8 @@ async function readTheShopResults(query, request, deadline) {
           const canAdd=/^[\d,]+$/.test(stockText)&&Number(stockText.replaceAll(',',''))>0&&enabled(control)&&enabled(qty)&&!qty.readOnly;
           if(!seller)continue;
           // The vendor name belongs to this offer; the cart control is inspected only.
-          rows.push({name,pack,manufacturer,seller,price,price_unit:'PACK',insurance_code:/^\d{9}$/.test(code||'')?code:'',
+          const terms=text(offer),numberOf=pattern=>Number(terms.match(pattern)?.[1]?.replaceAll(',',''))||1;
+          rows.push({name,pack,manufacturer,seller,price,price_unit:'PACK',min_order:numberOf(/최소\s*([\d,]+)\s*개/),order_step:numberOf(/주문단위\s*([\d,]+)\s*개/),insurance_code:/^\d{9}$/.test(code||'')?code:'',
             orderable:canAdd?true:null,cart_ready:canAdd,explicit_sold_out:sold,
             evidence:{fresh_list:true,source_consistent:true,detail_confirmed:true}});
         }

@@ -67,7 +67,8 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
     }
     const detail = document.getElementById('area_supply_detail_s');
     if (!detail || new Set(entries.map(e=>e.row.source_product_id)).size !== entries.length) return fail('FETCH_FAILED');
-    let changingOffer = null;
+    let changingOffer=null,preferSeller=null;
+    const extraOffers=[];
     const read = row => {
       if (!visible(detail) || txt(detail.querySelector('#subListName')) !== row.name) return null;
       const info = new Map([...detail.querySelectorAll('#pInfo dt')].map(dt=>[txt(dt).replace(/[\s:]/g,''),txt(dt.nextElementSibling)]));
@@ -85,8 +86,9 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
         offers.every(tr=>tr.cells.length === 5 && soldOut(tr));
       const identity = {insurance_code:/^\d{9}$/.test(code || '') ? code : '',evidence:{fresh_list:true,detail_confirmed:true,source_consistent:true}};
       if (allSold) return {...identity,explicit_sold_out:true,cart_ready:false};
-      if (filter?.row_fingerprint && ProductCore.rowFingerprint({...row,seller}) !== filter.row_fingerprint) {
-        const matching=offers.filter(tr=>tr.cells.length===5 && ProductCore.rowFingerprint({...row,seller:txt(tr.cells[1])})===filter.row_fingerprint);
+      const wantedSeller=preferSeller||filter?.row_fingerprint;
+      if (wantedSeller && ProductCore.rowFingerprint({...row,seller}) !== wantedSeller) {
+        const matching=offers.filter(tr=>tr.cells.length===5 && ProductCore.rowFingerprint({...row,seller:txt(tr.cells[1])})===wantedSeller);
         const radio=matching.length===1?matching[0].querySelector('input[type=radio]'):null;
         if (radio && !radio.disabled && !radio.checked && changingOffer!==row.source_product_id) {
           check();
@@ -103,7 +105,9 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
       const enabled = node => visible(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true';
       const available = !soldOut(selected) && stockPositive(selected.cells[4]) && stockPositive(detail.querySelector('#selectedStock')) &&
         enabled(quantity) && !quantity.readOnly && enabled(button) && button.textContent.replace(/\s/g,'').includes('장바구니담기');
-      return {...identity,seller,price:supplyPrice,price_unit:'PACK',cart_ready:available,orderable:available ? true : null};
+      const terms=txt(detail),minimum=Number(terms.match(/최소주문수량\s*[:：]?\s*([\d,]+)\s*개/)?.[1]?.replaceAll(',',''))||1;
+      const step=Number(terms.match(/포장수량\s*[:：]?\s*([\d,]+)\s*개\s*단위/)?.[1]?.replaceAll(',',''))||1;
+      return {...identity,seller,price:supplyPrice,price_unit:'PACK',min_order:minimum,order_step:step,cart_ready:available,orderable:available ? true : null};
     };
     const pack = request.package_filter || (request.kind === 'SALE' && request.context?.pack);
     const filter = request.candidate_filter?.supplier === 'HMP' ? request.candidate_filter : null;
@@ -134,13 +138,25 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
       }
       if (value) {
         Object.assign(row,value);
+        if(!filter&&!openForStaff&&request.kind==='SALE'&&value.orderable&&value.min_order>1&&ProductCore.saleRowMatches(request,'HMP',row)){
+          const offers=[...detail.querySelectorAll('.tbl_supply .subListBody')].filter(tr=>visible(tr)&&tr.cells.length===5&&txt(tr.cells[1])!==value.seller&&/^[\d,]+$/.test(txt(tr.cells[4]))&&Number(txt(tr.cells[4]).replaceAll(',',''))>0)
+            .map(tr=>({seller:txt(tr.cells[1]),price:money(tr.cells[3])||money(tr.cells[2])})).filter(o=>o.seller&&o.price).sort((a,b)=>a.price-b.price).slice(0,3);
+          for(const offer of offers){
+            if(Date.now()+600>=deadline)break;
+            preferSeller=ProductCore.rowFingerprint({...row,seller:offer.seller});changingOffer=null;
+            const until=Math.min(deadline-200,Date.now()+1450);let other;
+            do{check();other=read(row);if(other?.seller===offer.seller)break;await pause();}while(Date.now()<until);
+            if(other?.orderable&&other.seller===offer.seller){extraOffers.push({...row,...other});if(other.min_order===1&&other.order_step===1)break;}
+          }
+          preferSeller=null;changingOffer=null;
+        }
         if (byCode && !filter && !request.package_filter && value.orderable &&
             ProductCore.selectResult(request,'HMP',{status:'OK',rows:[row],source_complete:false}).status==='AVAILABLE') break;
       }
     }
     check();
     if (byCode && !entries.some(e=>e.row.insurance_code===query)) return fail('FETCH_FAILED');
-    return {status:'OK',rows:entries.map(e=>e.row),total_count:total,source_complete:total===entries.length,has_more:total>entries.length};
+    return {status:'OK',rows:[...entries.map(e=>e.row),...extraOffers],total_count:total,source_complete:total===entries.length,has_more:total>entries.length};
   } catch (error) {return fail(['TIMEOUT','CANCELLED'].includes(error.message)?error.message:'FETCH_FAILED');}
 }
 if (typeof module !== 'undefined') module.exports={prepareHmpSearch,readHmpResults};

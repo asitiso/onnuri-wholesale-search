@@ -12,14 +12,15 @@ if(top===self && location.pathname==='/' && !globalThis.__onnuriDeviceLink){
   if(!event.isTrusted)return;
   const target=event.target.closest?.('button');
   if(target?.dataset.cartSupplier && !target.disabled){
-   const quantity=Number(target.parentElement.querySelector('input[type=number]')?.value);
+   const field=target.parentElement.querySelector('input[type=number]'),quantity=Number(field?.value);
    if(!Number.isInteger(quantity)||quantity<1||quantity>999){report('onnuri-cart-message',{message:'수량을 1~999포장 사이의 정수로 입력하세요.'});return;}
-   const item=JSON.parse(target.dataset.cartItem),supplier=target.dataset.cartSupplier,actionId=target.dataset.actionId;
+   const item=JSON.parse(target.dataset.cartItem),supplier=target.dataset.cartSupplier,actionId=target.dataset.actionId,name=target.dataset.cartName||supplier;
+   if(quantity<(item.min_order||1)||(quantity-(item.min_order||1))%(item.order_step||1)!==0){report('onnuri-cart-message',{message:name+' · 최소 '+(item.min_order||1)+'포장, '+(item.order_step||1)+'포장 단위입니다.'});return;}
    target.disabled=true;
-   report('onnuri-cart-message',{actionId,state:'pending',message:'백제 장바구니 반영 확인 중…'});
+   report('onnuri-cart-message',{actionId,state:'pending',message:['SEHWA','HMP'].includes(supplier)?name+' 탭에서 담기 안내를 확인하세요. 공식 장바구니 수량을 대조합니다.':name+' 장바구니 반영 확인 중…'});
    const result=await call({kind:'pc-cart',supplier,item,quantity,actionId});
    const added=result.status==='ADDED',unsent=result.status==='NOT_SUBMITTED';
-   report('onnuri-cart-message',{actionId,state:unsent?'unsent':added?'added':'uncertain',message:added?'백제 장바구니 · '+item.name+' '+item.pack+' · '+result.before+' → '+result.after+'포장':unsent?'전송 전 중단 · '+(result.reason||'상품을 다시 조회하세요.'):'반영 여부 미확인 · 추가로 담기 전에 백제 장바구니 수량을 확인하세요.'});
+   report('onnuri-cart-message',{actionId,state:unsent?'unsent':added?'added':'uncertain',message:added?name+' 장바구니 · '+item.name+' '+item.pack+' · '+result.before+' → '+result.after+'포장':unsent?name+' · '+(result.reason||'전송 전 중단 · 상품을 다시 조회하세요.'):name+' 반영 여부 미확인 · 추가로 담기 전에 도매 장바구니 수량을 확인하세요.'});
   }
   if(target?.id==='device-connect'){
    try{
