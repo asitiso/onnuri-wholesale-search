@@ -229,18 +229,26 @@ test('기존 HMP 확장의 다음 포장은 해당 도매가 같은 코드·품�
  assert.ok(page.searches.slice(-8).every(s=>s.request.package_filter.quantity===30&&s.request.package_filter.unit==='캡슐'&&!s.request.package_filter.content));
 });
 
-test('HMP가 판매처 행을 재사용해도 가격과 포장이 함께 갱신돼야 다음 포장을 공개한다',async()=>{
- const {readHmpResults}=require('../chrome-extension/hmp-page.js'),code='123456789';
- const run=(changeOffer,changeCode=false)=>{
+test('HMP의 두 번째 포장은 도매의 상품 상세로 전환하고 새 포장·가격·보험코드를 함께 확인한다',async()=>{
+ const {readHmpResults}=require('../chrome-extension/hmp-page.js'),code='123456789',route='https://www.hmpmall.co.kr/search/searchTwoStepList.do';
+ const run=(changeOffer,changeCode=false,invalidLink=false)=>{
   let selected=0,offerIndex=0,now=0;
   const node=label=>({get innerText(){return typeof label==='function'?label():label;},getClientRects:()=>[{}],getAttribute:()=>null,isConnected:true});
   const products=[['검사약 5mg','30T',3010],['검사약정 5mg','90T',9030]],seller='공급사';
+  const events=new EventTarget(),selectCalls=[];
   const rows=products.map(([name,pack],i)=>{
-   const link={...node(name),getAttribute:()=>"javascript:searchTwoStepList.searchSubList('"+i+"','"+(70+i)+"','name')",click:()=>{selected=i;if(changeOffer)offerIndex=i;}};
+   const href="javascript:searchTwoStepList.searchSubList( '"+i+"','"+(70+i)+"','"+encodeURIComponent(name)+"' ,'"+(invalidLink&&i?'10T':pack)+"');";
+   const link={...node(name),getAttribute:k=>k==='href'?href:null,
+    // A programmatic click from the isolated reader did not switch the supplier's detail.
+    click(){},dispatchEvent:e=>events.dispatchEvent(e)};
    return {...node(name),id:'mainList'+i,cells:[node(''),node('제조사'),{querySelector:()=>link},node(pack),node(''),node('')]};
   });
+  const searchTwoStepList={searchSubList(index,id,name,pack){
+   const i=Number(index);assert.equal(id,String(70+i));assert.equal(products[i][0],decodeURIComponent(name));assert.equal(products[i][1],decodeURIComponent(pack));
+   selectCalls.push(i);selected=i;if(changeOffer)offerIndex=i;
+  }};
   const headers='이미지|제조사|상품명|단위|일반가|구분'.split('|').map(node);
-  const table={...node(''),rows:[{cells:headers}],querySelectorAll:()=>rows};
+  const table={...node(''),rows:[{cells:headers}],contains:r=>rows.includes(r),querySelectorAll:()=>rows};
   const heading={...node(''),querySelector:s=>node(s==='.tx'?code:'2개 상품')};
   const facts=[['제조사',()=>'제조사'],['단위',()=>products[selected][1]],['보험코드',()=>selected&&changeCode?'999999999':code]].map(([label,val])=>({...node(label),nextElementSibling:node(val)}));
   const radio=node(''),stock={...node('12'),querySelectorAll:()=>[]};
@@ -249,13 +257,20 @@ test('HMP가 판매처 행을 재사용해도 가격과 포장이 함께 갱신�
   const parts={'#subListName':node(()=>products[selected][0]),'#selectedSeller':node(seller),'#selectedPrice':node(()=>String(products[offerIndex][2])),'#selectedStock':stock,
    '#shoppitnCartBtn':{...node(''),textContent:'장바구니담기'},'#stockInputBox':node(''),'.tbl_supply .subListBody':offer};
   const detail={...node(''),querySelector:s=>parts[s],querySelectorAll:s=>s==='#pInfo dt'?facts:[offer]};
-  const doc={getElementById:s=>s==='mainListTable'?table:detail,querySelector:()=>heading};
-  const page=vm.createContext({URL,ProductCore:Core,document:doc,location:new URL('https://www.hmpmall.co.kr/search/searchTwoStepList.do'),
+  const doc={getElementById:s=>s==='mainListTable'?table:s==='area_supply_detail_s'?detail:rows.find(r=>r.id===s),querySelector:()=>heading,
+   addEventListener:events.addEventListener.bind(events),dispatchEvent:events.dispatchEvent.bind(events)};
+  const main=vm.createContext({document:doc,location:new URL(route),searchTwoStepList});
+  const manifest=require('../chrome-extension/manifest.json');
+  for(const rule of manifest.content_scripts.filter(r=>r.world==='MAIN'&&r.matches.includes(route))){
+   for(const file of rule.js)vm.runInContext(fs.readFileSync(path.join(__dirname,'../chrome-extension',file),'utf8'),main);
+  }
+  const page=vm.createContext({URL,CustomEvent,ProductCore:Core,document:doc,location:new URL(route),
    Date:{now:()=>now},setTimeout:f=>{now+=100;queueMicrotask(f);return 1;}});
-  return vm.runInContext('('+readHmpResults.toString()+')("'+code+'",{kind:"DISPENSE"},10000)',page);
+  return vm.runInContext('('+readHmpResults.toString()+')("'+code+'",{kind:"DISPENSE"},10000)',page).then(result=>({result,selectCalls}));
  };
- const valid=await run(true);assert.equal(valid.status,'OK');assert.deepEqual(Array.from(valid.rows,r=>r.price),[3010,9030]);
- for(const result of [await run(false),await run(true,true)])assert.deepEqual(Array.from(result.rows,r=>r.price),[3010,null]);
+ const valid=await run(true);assert.equal(valid.result.status,'OK');assert.deepEqual(Array.from(valid.result.rows,r=>r.price),[3010,9030]);assert.deepEqual(valid.selectCalls,[1]);
+ for(const {result} of [await run(false),await run(true,true)])assert.deepEqual(Array.from(result.rows,r=>r.price),[3010,null]);
+ const invalid=await run(true,false,true);assert.deepEqual(invalid.selectCalls,[]);assert.deepEqual(Array.from(invalid.result.rows,r=>r.price),[3010,null]);
 });
 
 test('더샵은 목록의 함량과 상세 규격, 보험코드, 지역·공장 재고를 함께 확인한다',async()=>{

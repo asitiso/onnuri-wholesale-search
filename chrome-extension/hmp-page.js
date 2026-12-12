@@ -63,7 +63,7 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
       const link = tr.cells[2]?.querySelector('a');
       const ref = link?.getAttribute('href')?.match(/^javascript:searchTwoStepList\.searchSubList\(\s*'(\d+)'\s*,\s*'(\d+)'\s*,/);
       if (tr.cells.length !== 6 || !ref || tr.id !== 'mainList'+ref[1]) return fail('FETCH_FAILED');
-      entries.push({link,row:{source_product_id:ref[2],manufacturer:txt(tr.cells[1]),name:txt(link),pack:txt(tr.cells[3]),price:null,price_unit:'UNKNOWN'}});
+      entries.push({rowId:tr.id,row:{source_product_id:ref[2],manufacturer:txt(tr.cells[1]),name:txt(link),pack:txt(tr.cells[3]),price:null,price_unit:'UNKNOWN'}});
     }
     const detail = document.getElementById('area_supply_detail_s');
     if (!detail || new Set(entries.map(e=>e.row.source_product_id)).size !== entries.length) return fail('FETCH_FAILED');
@@ -128,7 +128,7 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
         observer.observe(detail,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','disabled','checked']});
       });
     }
-    for (const {row,link} of targets) {
+    for (const {row,rowId} of targets) {
       check();
       if (seen.filter(s=>s===fingerprint(row)).length !== 1) continue;
       let value = read(row);
@@ -136,7 +136,7 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
         // A later click may replace the product facts and the offers separately.
         // Require new offer rows as well as the matching current detail.
         const old = detail.querySelector('.tbl_supply .subListBody'),oldOffers=offerState();
-        if (changingOffer !== row.source_product_id) link.click();
+        if (changingOffer !== row.source_product_id && !ProductCore.selectHmpDetail(document,{...row,rowId})) continue;
         const until = Math.min(deadline, Date.now()+(byCode?5500:2800));
         let refreshed=false;
         while (Date.now()<until) {

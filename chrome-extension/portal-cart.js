@@ -116,7 +116,7 @@ var PortalCart=(()=>{
     return code===t.source_id&&same(tx(a),t.name)&&same(tx(r.cells[3]),t.pack)&&same(tx(r.cells[1]),t.manufacturer);
    }));
    if(!r)return;
-   r.cells[2].querySelector('a').click();
+   if(!ProductCore.selectHmpDetail(document,{rowId:r.id,source_product_id:t.source_id,name:t.name,pack:t.pack,manufacturer:t.manufacturer}))return;
    const end=Date.now()+3200;let selected=false;
    while(Date.now()<end){
     if(uniqueEntry(id,t))return;

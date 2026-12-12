@@ -260,7 +260,12 @@
   const price=c.price_unit==='PACK'?c.price:null;
   if(price===null&&!c.explicit_sold_out&&c.orderable!==true)return filter?{...out,review_reason:'도매에서 선택한 상품의 주문 상태와 단가를 제공하지 않았습니다.'}:out;return {...out,match_grade:'EXACT',seller:c.seller,cart_ready:c.cart_ready,cart_item:cartItem(c),selected_source_id:c.source_id||null,price,status:c.explicit_sold_out?'SOLD_OUT':c.orderable===true?'AVAILABLE':'PRICE_ONLY',unit:null,selected_candidate:!!filter,...(filter?{confirmed_candidate:{name:c.raw_name,pack:c.raw_pack,manufacturer:c.raw_manufacturer}}:{})};
  }
- return {SUPPLIERS,normalizeRequest,fromProduct,planQueries,parsePack,identity,rowFingerprint,candidate,selectResult,dispenseIdentity,dispenseResult,corroborateSaleRows,packEqual,saleRowMatches,shopStock};
+ function selectHmpDetail(target,row){
+  return !target.dispatchEvent(new CustomEvent('onnuri-hmp-select-product',{cancelable:true,detail:JSON.stringify({
+   rowId:row.rowId,id:row.source_product_id,name:row.name,pack:row.pack,manufacturer:row.manufacturer
+  })}));
+ }
+ return {SUPPLIERS,normalizeRequest,fromProduct,planQueries,parsePack,identity,rowFingerprint,candidate,selectResult,dispenseIdentity,dispenseResult,corroborateSaleRows,packEqual,saleRowMatches,shopStock,selectHmpDetail};
 });
 
 
