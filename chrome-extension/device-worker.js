@@ -36,7 +36,7 @@ async function directSearch(id,request){
  const run=(previous||Promise.resolve()).catch(()=>{}).then(async()=>{
   if(newestDirect.get(id)!==owner)return {status:'CANCELLED'};
   if(!await chrome.permissions.contains({origins:[suppliers[id].origin+'/*']}))return {status:'UNVERIFIED',error_category:'CHROME_BRIDGE_NOT_CONNECTED'};
-  if(running.has(id)||busy.has(id))return {status:'FETCH_FAILED',error_category:'SUPPLIER_BUSY'};
+  if(running.has(id)||busy.has(id)||cartInFlight.has(id))return {status:'FETCH_FAILED',error_category:'SUPPLIER_BUSY'};
   const job={id:owner.id,wholesale_id:id,request,queries:ProductCore.planQueries(request),expires_at:Date.now()+28000};
   running.set(id,owner);
   try{
@@ -73,9 +73,44 @@ async function deviceMessage(message,sender){
   return {ok:true,result:await directSearch(message.supplier,message.request)};
  return {ok:false};
 }
+const basketActions=new Map(),cartInFlight=new Set();
+async function addStaffCart(message,sender){
+ if(!staffOrigin(sender)||message.supplier!=='BAEKJE'||!Number.isInteger(message.quantity)||message.quantity<1||message.quantity>999||typeof message.actionId!=='string'||!/^[\w-]{8,100}$/.test(message.actionId))return {status:'NOT_SUBMITTED'};
+ const key=sender.tab.id+'/'+message.actionId;
+ if(basketActions.has(key))return basketActions.get(key);
+ if(cartInFlight.has(message.supplier)||running.has(message.supplier))return {status:'NOT_SUBMITTED',reason:'도매 조회가 끝난 후 다시 누르세요.'};
+ const task=(async()=>{
+  cartInFlight.add(message.supplier);
+  try{
+   const config=suppliers.BAEKJE,settings=await chrome.storage.local.get([config.key,'deviceEnabled','token']);
+   if(!settings.deviceEnabled&&!settings.token)return {status:'NOT_SUBMITTED',reason:'먼저 이 PC의 도매를 연결하세요.'};
+   const tabId=settings[config.key];
+   if(!Number.isInteger(tabId))return {status:'NOT_SUBMITTED',reason:'현재 상품을 다시 조회하세요.'};
+   const tab=await chrome.tabs.get(tabId);
+   if(new URL(tab.url).origin!==config.origin)return {status:'NOT_SUBMITTED',reason:'백제 로그인을 확인하세요.'};
+   const [res]=await chrome.scripting.executeScript({target:{tabId},func:addBaekjeCart,args:[message.item,message.quantity,message.actionId]});
+   return res?.result||{status:'SUBMIT_UNVERIFIED'};
+  }catch{return {status:'SUBMIT_UNVERIFIED'};}finally{cartInFlight.delete(message.supplier);}
+ })();
+ basketActions.set(key,task);
+ if(basketActions.size>128)basketActions.delete(basketActions.keys().next().value);
+ const result=await task;if(result.status==='NOT_SUBMITTED')basketActions.delete(key);return result;
+}
 chrome.runtime.onMessage.addListener((message,sender,reply)=>{
+ if(message?.kind==='pc-cart'){
+  addStaffCart(message,sender).then(reply,()=>reply({status:'SUBMIT_UNVERIFIED'}));return true;
+ }
  if(!['pc-status','pc-connect','pc-options','pc-search'].includes(message?.kind))return;
  deviceMessage(message,sender).then(reply,()=>reply({ok:false}));return true;
 });
 importScripts('vault.js');
 importScripts('login.js');
+importScripts('cart-page.js');
+chrome.runtime.onInstalled?.addListener(async()=>{
+ // Content scripts normally start on a new navigation; attach to the setup tab already open.
+ const tabs=await chrome.tabs.query({url:publicSite+'/*'});
+ for(const tab of tabs){
+  if(new URL(tab.url).pathname!=='/')continue;
+  try{await chrome.scripting.executeScript({target:{tabId:tab.id},files:['local-open.js','device-link.js']});}catch{/* The tab may have closed during installation. */}
+ }
+});

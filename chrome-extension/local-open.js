@@ -1,4 +1,6 @@
 'use strict';
+if(!globalThis.__onnuriStaffLinks){
+globalThis.__onnuriStaffLinks=true;
 document.addEventListener('central-search-start',()=>{
   if(location.pathname==='/' && chrome.runtime.id)chrome.runtime.sendMessage({kind:'search-start'},()=>{void chrome.runtime.lastError;});
 });
@@ -21,3 +23,4 @@ document.addEventListener('click',event=>{
     else {feedback.replaceChildren(document.createTextNode('도매몰에서 검색어를 확인하세요. '));const field=document.createElement('input');field.readOnly=true;field.value=query;field.setAttribute('aria-label','도매 검색어');feedback.append(field);}
   });
 });
+}

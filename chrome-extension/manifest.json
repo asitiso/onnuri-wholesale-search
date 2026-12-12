@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "센트럴 온누리 8개 도매 통합검색",
-  "version": "0.8.0",
-  "description": "약국의 도매 사이트에서 상품·포장·주문 가능 여부·공급가격을 조회합니다. 실제 장바구니와 주문은 직원이 처리합니다.",
+  "version": "0.8.1",
+  "description": "8개 도매의 현재 상품·포장·가격을 조회합니다. 백제에서는 직원이 입력한 수량을 장바구니에 담고 실제 반영 수량을 확인합니다.",
   "permissions": [
     "storage",
     "scripting",
     "alarms"
   ],
   "host_permissions": [
+    "https://onnuri-wholesale-search.vercel.app/*",
     "https://ibjp.co.kr/*",
     "https://wos.nicepharm.com/*",
     "http://127.0.0.1:4318/*",

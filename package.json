@@ -1,6 +1,6 @@
 {
   "name": "onnuri-wholesale-search",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "scripts": {
     "build": "node tools/build-public.cjs",

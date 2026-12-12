@@ -452,7 +452,7 @@ async function pollSupplier(id){
   const {token}=await chrome.storage.local.get('token');if(!token)return;
   if(!await chrome.permissions.contains({origins:[config.origin+'/*']}))return;
   const active=running.get(id);if(active?.direct)return;const heartbeat=await api('/api/bridge/heartbeat?supplier='+id+(active?'&job='+encodeURIComponent(active.id):''),token);if(active&&heartbeat.current===false)await cancelRunning(id,active);
-  if(busy.has(id))return;busy.add(id);
+  if(busy.has(id)||cartInFlight.has(id))return;busy.add(id);
   try{const job=await api('/api/bridge/next?supplier='+id,token);if(job&&!running.get(id)?.direct){const active={id:job.id,cancelled:false,aborters:new Set()};running.set(id,active);const abort=new Promise(resolve=>{active.abort=resolve;});try{await Promise.race([handleSupplier(id,job,token),abort]);}finally{if(active.recovery)await active.recovery;if(running.get(id)===active)running.delete(id);}}}finally{busy.delete(id);}
  }catch{/* No cached response on local connection failure. */}
 }

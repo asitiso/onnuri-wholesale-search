@@ -23,6 +23,27 @@ test('부분 목록의 판매처는 현재 상품·포장과 담기 가능을 �
  assert.equal(observation('THESHOP',[{...offer,explicit_sold_out:true}],false).status,'MATCH_REVIEW');
  assert.equal(observation('THESHOP',[{...offer,evidence:row.evidence}],false).status,'MATCH_REVIEW');
 });
+test('직원이 고른 후보는 새로 확인한 가격을 상품명과 구분해 표시하고 다른 포장·오래된 응답을 거절한다',()=>{
+ const specific={...row,name:'표기차이정 500mg',manufacturer:'검사용 제조사',pack:'10T'};
+ const requestFor=c=>({...request,candidate_filter:{supplier:'SAMWON',row_fingerprint:Core.rowFingerprint(c)}});
+ const answer=(c,req=requestFor(c))=>Core.selectResult(req,'SAMWON',{status:'OK',rows:[c],source_complete:false});
+ const value=answer(specific);
+ assert.equal(value.status,'CANDIDATE_CONFIRMED');assert.equal(value.candidate_offer.price,1234);assert.equal(value.price,null);
+ assert.equal(answer({...specific,price:3210}).candidate_offer.price,3210);
+ assert.match(answer({...specific,pack:'30T'}).review_reason,/포장/);
+ assert.match(answer({...specific,evidence:{fresh_list:true}}).review_reason,/상세/);
+ assert.match(answer({...specific,seller:'또 다른 판매처'},requestFor(specific)).review_reason,/일치하지/);
+});
+test('백제 실제 담기는 공식 주문 화면·정수 수량·대상 행 검증 전에는 실행하지 않는다',async()=>{
+ const src=fs.readFileSync(path.join(__dirname,'../chrome-extension/cart-page.js'),'utf8');
+ const page=vm.createContext({location:{origin:'https://wrong.invalid',pathname:'/dist/comOrd'},document:{querySelectorAll(){return [];}}});
+ vm.runInContext(src,page);
+ const item={name:'검사상품',pack:'10T',manufacturer:'검사용',price:100};
+ assert.equal((await page.addBaekjeCart(item,1,'example-action')).status,'NOT_SUBMITTED');
+ page.location.origin='https://ibjp.co.kr';
+ assert.equal((await page.addBaekjeCart(item,0,'example-action')).status,'NOT_SUBMITTED');
+ assert.equal((await page.addBaekjeCart(item,1,'example-action')).status,'NOT_SUBMITTED');
+});
 function memoryDB(){
  const values=new Map();
  return {values,open(){const request={};queueMicrotask(()=>{request.result={transaction(){const tx={objectStore(){return Object.fromEntries(['get','add','put','delete'].map(method=>[method,(a,b)=>{
