@@ -1,0 +1,146 @@
+// Only the normal search controls and the selected product's visible offer are used.
+function prepareHmpSearch(query, byCode, deadline) {
+  const guard = globalThis.__centralSearchJob;
+  const expired = () => guard?.cancelled || globalThis.__centralSearchJob !== guard || Date.now() >= deadline;
+  const visible = node => !!node?.getClientRects().length;
+  if (location.origin !== 'https://www.hmpmall.co.kr') return {status:'FETCH_FAILED'};
+  if (location.pathname === '/login.do' || visible(document.querySelector('input[type=password]'))) return {status:'LOGIN_REQUIRED'};
+  if (location.pathname !== '/home.do' || !query || query.length > 120 || (byCode && !/^\d{9}$/.test(query))) return {status:'FETCH_FAILED'};
+  if (expired()) return {status:'CANCELLED'};
+  const code = document.querySelector('#insuranceCodeText');
+  const field = document.querySelector('#searchField');
+  const promo = document.querySelector('#keywordField');
+  const button = document.querySelector('#searchKeywordBtn');
+  const activate = byCode ? code : visible(field) ? field : promo;
+  if (!visible(activate)) return {status:'FETCH_FAILED'};
+  activate.click();
+  const target = byCode ? code : field;
+  if (!visible(target) || !visible(button) || button.disabled || target.disabled ||
+      (target.maxLength > 0 && query.length > target.maxLength) ||
+      !/^\s*(?:javascript:\s*)?headerTop\.searchBtnClick\(\);?\s*$/.test(button.getAttribute('onclick') || '')) return {status:'FETCH_FAILED'};
+  if (byCode ? field?.value.trim() : code?.value.trim()) return {status:'FETCH_FAILED'};
+  target.value = query;
+  target.dispatchEvent(new Event('input', {bubbles:true}));
+  if (target.value !== query || expired()) return {status:'FETCH_FAILED'};
+  button.click();
+  return {status:'SEARCH_STARTED'};
+}
+
+async function readHmpResults(query, request, deadline, openForStaff=false) {
+  const guard = globalThis.__centralSearchJob;
+  const visible = node => !!node?.getClientRects().length;
+  const txt = node => (node?.innerText || '').replace(/\s+/g,' ').trim();
+  const money = node => {
+    const s = txt(node).replace(/\s*원$/,'');
+    return /^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(s) && Number(s.replaceAll(',','')) > 0 ? Number(s.replaceAll(',','')) : null;
+  };
+  const fail = status => ({status,rows:[],source_complete:false});
+  const check = () => {
+    if (guard?.cancelled || globalThis.__centralSearchJob !== guard) throw Error('CANCELLED');
+    if (Date.now() >= deadline) throw Error('TIMEOUT');
+  };
+  const pause = () => new Promise(resolve=>setTimeout(resolve,80));
+  const byCode = request.kind === 'DISPENSE' && /^\d{9}$/.test(query);
+  if (location.origin !== 'https://www.hmpmall.co.kr') return fail('FETCH_FAILED');
+  if (location.pathname === '/login.do') return fail('LOGIN_REQUIRED');
+  if (location.pathname !== '/search/searchTwoStepList.do') return fail('FETCH_FAILED');
+  try {
+    check();
+    while (!document.getElementById('mainListTable') || !document.querySelector('.content_product .heading h2 .bold')) {check();await pause();}
+    const table = document.getElementById('mainListTable');
+    const heading = document.querySelector('.content_product .heading h2');
+    const headers = [...(table?.rows[0]?.cells || [])].map(txt);
+    if (!visible(table) || !visible(heading) || headers.join('|') !== '이미지|제조사|상품명|단위|일반가|구분') return fail('FETCH_FAILED');
+    const term = txt(heading.querySelector('.tx')).replace(/^['‘“]|['’”]$/g,'').trim();
+    const count = txt(heading.querySelector('.bold')).match(/^([\d,]+)개\s*상품$/);
+    if (!count || (!byCode && term !== query) || (byCode && term && term !== query)) return fail('FETCH_FAILED');
+    const total = Number(count[1].replaceAll(',',''));
+    const items = [...table.querySelectorAll('tr[id^=mainList]')].filter(visible);
+    if (!items.length) return total === 0 && term === query ? {status:'NO_RESULT',rows:[],source_complete:true,total_count:0} : fail('FETCH_FAILED');
+    if (total < items.length) return fail('FETCH_FAILED');
+    const entries = [];
+    for (const tr of items.slice(0,100)) {
+      const link = tr.cells[2]?.querySelector('a');
+      const ref = link?.getAttribute('href')?.match(/^javascript:searchTwoStepList\.searchSubList\(\s*'(\d+)'\s*,\s*'(\d+)'\s*,/);
+      if (tr.cells.length !== 6 || !ref || tr.id !== 'mainList'+ref[1]) return fail('FETCH_FAILED');
+      entries.push({link,row:{source_product_id:ref[2],manufacturer:txt(tr.cells[1]),name:txt(link),pack:txt(tr.cells[3]),price:null,price_unit:'UNKNOWN'}});
+    }
+    const detail = document.getElementById('area_supply_detail_s');
+    if (!detail || new Set(entries.map(e=>e.row.source_product_id)).size !== entries.length) return fail('FETCH_FAILED');
+    let changingOffer = null;
+    const read = row => {
+      if (!visible(detail) || txt(detail.querySelector('#subListName')) !== row.name) return null;
+      const info = new Map([...detail.querySelectorAll('#pInfo dt')].map(dt=>[txt(dt).replace(/[\s:]/g,''),txt(dt.nextElementSibling)]));
+      if (info.get('단위') !== row.pack || info.get('제조사') !== row.manufacturer) return null;
+      const code = info.get('보험코드');
+      if (byCode && code !== query) return null;
+      const offerRows = [...detail.querySelectorAll('.tbl_supply .subListBody')];
+      const offers = offerRows.filter(visible);
+      const selected = offers.find(tr=>tr.querySelector('input[type=radio]:checked'));
+      const seller = txt(detail.querySelector('#selectedSeller'));
+      const supplyPrice = money(detail.querySelector('#selectedPrice'));
+      const stockPositive = node => /^[\d,]+$/.test(txt(node)) && Number(txt(node).replaceAll(',','')) > 0;
+      const soldOut = tr => /품절/.test(txt(tr.cells[4])) || [...(tr.cells[4]?.querySelectorAll('img') || [])].some(img=>visible(img) && /품절/.test(img.alt));
+      const allSold = offers.length > 0 && offers.length === offerRows.length && txt(document.querySelector('#comboSupply')) === '입점업체 전체' &&
+        offers.every(tr=>tr.cells.length === 5 && soldOut(tr));
+      const identity = {insurance_code:/^\d{9}$/.test(code || '') ? code : '',evidence:{fresh_list:true,detail_confirmed:true,source_consistent:true}};
+      if (allSold) return {...identity,explicit_sold_out:true,cart_ready:false};
+      if (filter?.row_fingerprint && ProductCore.rowFingerprint({...row,seller}) !== filter.row_fingerprint) {
+        const matching=offers.filter(tr=>tr.cells.length===5 && ProductCore.rowFingerprint({...row,seller:txt(tr.cells[1])})===filter.row_fingerprint);
+        const radio=matching.length===1?matching[0].querySelector('input[type=radio]'):null;
+        if (radio && !radio.disabled && !radio.checked && changingOffer!==row.source_product_id) {
+          check();
+          changingOffer=row.source_product_id;
+          radio.click();
+        }
+        return null;
+      }
+      if (!selected || selected.cells.length !== 5 || !seller || txt(selected.cells[1]) !== seller) return null;
+      const normal = money(selected.cells[2]), discounted = money(selected.cells[3]);
+      // The selected offer must agree with the displayed payable supply price.
+      if (supplyPrice !== null && supplyPrice !== normal && supplyPrice !== discounted) return null;
+      const button = detail.querySelector('#shoppitnCartBtn'), quantity = detail.querySelector('#stockInputBox');
+      const enabled = node => visible(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true';
+      const available = !soldOut(selected) && stockPositive(selected.cells[4]) && stockPositive(detail.querySelector('#selectedStock')) &&
+        enabled(quantity) && !quantity.readOnly && enabled(button) && button.textContent.replace(/\s/g,'').includes('장바구니담기');
+      return {...identity,seller,price:supplyPrice,price_unit:'PACK',cart_ready:available,orderable:available ? true : null};
+    };
+    const pack = request.package_filter || (request.kind === 'SALE' && request.context?.pack);
+    const filter = request.candidate_filter?.supplier === 'HMP' ? request.candidate_filter : null;
+    if (filter && !filter.source_id) return fail('FETCH_FAILED');
+    if (openForStaff && !filter) return {status:'OK',rows:[]};
+    const targets = entries.filter(({row})=>{
+      if (filter) return row.source_product_id === filter.source_id;
+      return !pack || ProductCore.packEqual(pack, ProductCore.parsePack(row.pack));
+    }).slice(0,filter ? 1 : byCode || pack ? 6 : 1);
+    const fingerprint = row => JSON.stringify([row.name,row.pack,row.manufacturer]);
+    const seen = entries.map(e=>fingerprint(e.row));
+    for (const {row,link} of targets) {
+      check();
+      if (seen.filter(s=>s===fingerprint(row)).length !== 1) continue;
+      let value = read(row);
+      if (!value) {
+        // A later click may replace the product facts and the offers separately.
+        // Require new offer rows as well as the matching current detail.
+        const old = detail.querySelector('.tbl_supply .subListBody');
+        if (changingOffer !== row.source_product_id) link.click();
+        const until = Math.min(deadline, Date.now()+2800);
+        while (Date.now()<until) {
+          check();
+          if (changingOffer === row.source_product_id || !old || !old.isConnected || old !== detail.querySelector('.tbl_supply .subListBody')) value=read(row);
+          if (value) break;
+          await pause();
+        }
+      }
+      if (value) {
+        Object.assign(row,value);
+        if (byCode && !filter && !request.package_filter && value.orderable &&
+            ProductCore.selectResult(request,'HMP',{status:'OK',rows:[row],source_complete:false}).status==='AVAILABLE') break;
+      }
+    }
+    check();
+    if (byCode && !entries.some(e=>e.row.insurance_code===query)) return fail('FETCH_FAILED');
+    return {status:'OK',rows:entries.map(e=>e.row),total_count:total,source_complete:total===entries.length,has_more:total>entries.length};
+  } catch (error) {return fail(['TIMEOUT','CANCELLED'].includes(error.message)?error.message:'FETCH_FAILED');}
+}
+if (typeof module !== 'undefined') module.exports={prepareHmpSearch,readHmpResults};

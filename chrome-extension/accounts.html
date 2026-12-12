@@ -1,0 +1,7 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>이 PC의 도매 계정</title><link rel="stylesheet" href="accounts.css"><script defer src="product-core.js"></script><script defer src="vault.js"></script><script defer src="accounts.js"></script></head>
+<body><main><h1>이 PC의 도매 계정</h1><p>도매별로 한 번 저장하면 로그인 만료 시 이 Chrome에서 자동 로그인을 시도합니다. 추가 인증은 도매 화면에서 완료하세요.</p>
+<form id="accounts"><label>도매 <select id="supplier"></select></label><p id="registered" role="status"></p>
+<label>도매 아이디 <input id="user" autocomplete="off" maxlength="240"></label><label>도매 비밀번호 <input type="password" id="password" autocomplete="new-password" maxlength="1000"></label>
+<label><span id="admin-label">이 PC의 관리자 암호</span><input type="password" id="pin" minlength="8" maxlength="200" autocomplete="off" required></label>
+<label id="confirm-wrap" hidden>관리자 암호 확인 <input type="password" id="confirm" maxlength="200" autocomplete="off"></label>
+<div><button type="submit">저장하고 자동 로그인 사용</button> <button type="button" id="remove">저장 해제</button></div><p id="message" role="status"></p></form></main></body></html>

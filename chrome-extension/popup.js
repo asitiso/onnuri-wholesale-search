@@ -1,0 +1,3 @@
+document.getElementById('accounts').onclick=()=>chrome.runtime.openOptionsPage();
+document.getElementById('connect').onclick=async()=>{const token=document.getElementById('token').value.trim();if(!/^[a-f0-9]{64}$/.test(token)){document.getElementById('status').textContent='연결 코드를 확인해 주세요.';return;}await chrome.storage.local.set({token});chrome.runtime.sendMessage({kind:'wake'});document.getElementById('token').value='';document.getElementById('status').textContent='연결 요청했습니다. 통합검색에서 확인하세요.';};
+document.getElementById('disconnect').onclick=async()=>{await chrome.storage.local.remove(['token','deviceEnabled']);document.getElementById('status').textContent='이 PC의 도매 연결을 해제했습니다.';};

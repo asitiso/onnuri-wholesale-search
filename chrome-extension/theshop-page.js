@@ -1,0 +1,77 @@
+async function readTheShopResults(query, request, deadline) {
+  const guard=globalThis.__centralSearchJob;
+  const fail=status=>({status,rows:[],source_complete:false});
+  const vis=e=>!!e?.getClientRects().length;
+  const text=e=>(e?.innerText || '').replace(/\s+/g,' ').trim();
+  const part=(root,key)=>root?.querySelector('[class*="'+key+'__"]');
+  const all=(root,key)=>[...(root?.querySelectorAll('[class*="'+key+'__"]')||[])].filter(vis);
+  const byCode=request.kind==='DISPENSE' && /^\d{9}$/.test(query);
+  const check=()=>{if(guard?.cancelled || globalThis.__centralSearchJob!==guard)throw Error('CANCELLED');if(Date.now()>=deadline)throw Error('TIMEOUT');};
+  const pause=()=>new Promise(resolve=>setTimeout(resolve,100));
+  if(location.origin==='https://www.shop.co.kr' && location.pathname==='/front/intro/login')return fail('LOGIN_REQUIRED');
+  const url=new URL(location.href);
+  if(url.origin!=='https://the.shop.co.kr' || url.pathname!=='/contents/search' || url.searchParams.get('searchKey')!=='all' || url.searchParams.get('searchVal')!==query)return fail('FETCH_FAILED');
+  try {
+    let options=[];
+    while(!options.length){
+      check();
+      const heading=[...document.querySelectorAll('h1')].find(e=>vis(e)&&(text(e)===query||text(e).includes(query)&&text(e).includes('검색')));
+      if(heading){
+        const searchRoot=part(document,'item_result_box');
+        options=all(searchRoot?.parentElement,'item_result_opt');
+        if(!options.length && [...document.querySelectorAll('p')].some(e=>vis(e)&&/^검색\s*(?:결과|된\s*상품)(?:가|이)?\s*없(?:습니다|어요)[.!]?$/.test(text(e))))return {status:'NO_RESULT',rows:[],source_complete:true,total_count:0};
+      }
+      if(!options.length)await pause();
+    }
+    // A visible option includes strength and selling pack. Read canonical fields from the detail.
+    const wanted=request.package_filter || (request.kind==='SALE' && request.context?.pack);
+    const narrow=wanted && options.filter(o=>{
+      const value=text(part(o,'item_name'));
+      const match=value.match(/(?:^|\s)(\d+(?:\.\d+)?)\s*(정|캡슐|포|병|매|개|관)\s*(?:\([^()]*\))?$/);
+      return match && ProductCore.packEqual(wanted, ProductCore.parsePack(match[1]+match[2]));
+    });
+    const active=()=>options.find(o=>[...o.parentElement.classList].some(k=>k.startsWith('item_active__')));
+    const previous=active(),target=narrow?.length===1?narrow[0]:previous;
+    if(!target || (wanted && !narrow.includes(target)))return fail('FETCH_FAILED');
+    const getOffers=()=>all(document,'search-product-item_pro_opt');
+    const oldOffer=getOffers()[0];
+    // Verify the opened option at detail time; a change can replace suppliers asynchronously.
+    if(target!==previous)target.click();
+    const group=target.closest('[class*="item_inner__"]');
+    const targetName=text(part(group,'item_title')?.querySelector('strong'));
+    const targetOption=text(part(target,'item_name'));
+    if(!targetName||!targetOption)return fail('FETCH_FAILED');
+    for(;;){
+      check();
+      const view=part(document,'search-product_txt_box');
+      const data=new Map([...(view?.querySelectorAll('dt')||[])].map(dt=>[text(dt),text(dt.nextElementSibling)]));
+      const titles=all(document,'search-product_tit_box').map(e=>e.querySelector('h2')).filter(vis);
+      const name=titles.length===1?text(titles[0]):'',pack=data.get('단위'),manufacturer=data.get('제조사'),code=data.get('보험코드');
+      const identity=value=>value.normalize('NFKC').toLowerCase().replace(/밀리그[램람]/g,'mg').replace(/\s+/g,'');
+      const offers=getOffers(), rows=[];
+      const packAtEnd=pack && (identity(targetOption).endsWith(identity(pack))||
+        identity(targetOption).replace(/\([^()]*\)$/,'').endsWith(identity(pack)));
+      if(active()===target && identity(targetName)===identity(name) && packAtEnd && manufacturer && (!byCode||code===query) &&
+          offers.length && (!oldOffer||target===previous||offers[0]!==oldOffer)){
+        for(const offer of offers){
+          const seller=text(part(offer,'search-product-item_tit'));
+          const val=text(part(part(offer,'search-product-item_price_box'),'search-product-item_won'));
+          const price=/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(val)&&Number(val.replaceAll(',',''))>0?Number(val.replaceAll(',','')):null;
+          const stock=part(offer,'search-product-item_inventory'),stockText=text(stock);
+          const sold=/^(?:일시\s*)?품절$/.test(stockText);
+          const control=offer.querySelector('[aria-label="담기"]')?.closest('button'),qty=offer.querySelector('input[type=text]');
+          const enabled=n=>vis(n)&&!n.disabled&&n.getAttribute('aria-disabled')!=='true';
+          const canAdd=/^[\d,]+$/.test(stockText)&&Number(stockText.replaceAll(',',''))>0&&enabled(control)&&enabled(qty)&&!qty.readOnly;
+          if(!seller)continue;
+          // The vendor name belongs to this offer; the cart control is inspected only.
+          rows.push({name,pack,manufacturer,seller,price,price_unit:'PACK',insurance_code:/^\d{9}$/.test(code||'')?code:'',
+            orderable:canAdd?true:null,cart_ready:canAdd,explicit_sold_out:sold,
+            evidence:{fresh_list:true,source_consistent:true,detail_confirmed:true}});
+        }
+        if(rows.length)return {status:'OK',rows,source_complete:false,has_more:true};
+      }
+      await pause();
+    }
+  }catch(error){return fail(['TIMEOUT','CANCELLED'].includes(error.message)?error.message:'FETCH_FAILED');}
+}
+if(typeof module!=='undefined')module.exports={readTheShopResults};
