@@ -346,3 +346,15 @@ test('성분 메모가 붙은 10캡슐과 30캡슐도 브랜드로 고르고 다
  assert.equal(Otc.brandChoices('시험',pair),true);
  assert.equal(Otc.brandChoices('시험',[pair[0],product('시험 연질캡슐(30C)다른성분')]),false);
 });
+test('큐액은 표기가 다른 도매만 짧게 검색하고 Q 뒤 번호와 묶음은 후보로 남긴다',()=>{
+ const q=req('시험소화큐액75ml');
+ assert.equal(Otc.lookup(q,'SAMWON').query_text,'시험소화');
+ assert.equal(Otc.lookup(q,'SEHWA').query_text,'시험소화');
+ assert.equal(Otc.lookup(q,'HMP'),q);
+ const row=sale('시험소화Q50','75ml*10EA');
+ const r=assess('시험소화큐액75ml',[row],'SAMWON');
+ assert.equal(r.status,'MATCH_REVIEW');assert.ok(!r.cart_item&&!r.price&&!r.different_pack);
+ assert.equal(r.preview[0].name,row.name);assert.equal(r.preview[0].pack,row.pack);assert.equal(r.preview[0].price,1234);
+ for(const changes of [{name:'시험소화Q브이'},{manufacturer:'타사'},{pack:'50ml*10EA'},{pack:'75ml*10EA+1'},{evidence:{fresh_list:true}}])
+  assert.ok(!assess('시험소화큐액75ml',[{...row,...changes}],'SAMWON').preview?.length);
+});

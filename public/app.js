@@ -241,7 +241,7 @@ function candidateBox(r){const box=element('div',undefined,'supplier-candidates'
  box.append(list);if(count>shown){const more=element('button','후보 20개 더 보기');more.onclick=()=>{state.shown.set(r.wholesale_id,shown+20);render();};box.append(more);}return box;
 }
 function siteAction(supplier, result) {
- const request=state.request, term=Core.planQueries(request)[0];
+ const request=state.request, term=Core.planQueries(globalThis.Otc?.lookup?.(request,supplier.id)||request)[0];
  const link=element('a',supplier.id==='THESHOP'?'도매몰 검색':'도매몰 열기','site-link');
  link.href=supplier.id==='THESHOP'?supplier.site_url+'&searchVal='+encodeURIComponent(term):supplier.site_url;
  link.target='_blank';link.rel='noopener noreferrer';link.referrerPolicy='no-referrer';
@@ -316,7 +316,10 @@ function render() {
  for(const r of rows){
   const tr=element('tr'), name=element('td',r.name);
   if(r.seller)name.append(element('small',r.seller,'confirmed-candidate'));
-  if(r.confirmed_pack&&!isDispense)name.append(element('small','확인 포장 '+(r.corroborated_strength?r.corroborated_strength+' · ':'')+r.confirmed_pack,'confirmed-candidate'));
+  if(r.confirmed_pack&&!isDispense){
+   const strength=r.corroborated_strength&&!Engine.saleText?.(r.confirmed_pack)?.includes(r.corroborated_strength)?r.corroborated_strength+' · ':'';
+   name.append(element('small','확인 포장 '+strength+r.confirmed_pack,'confirmed-candidate'));
+  }
   if(r.selected_candidate&&r.confirmed_candidate)name.append(element('small',r.confirmed_candidate.name+' · '+r.confirmed_candidate.pack,'confirmed-candidate'));
   if(r.mode==='LIVE'&&r.observed_at&&['AVAILABLE','SOLD_OUT','MATCH_REVIEW','PRICE_ONLY','NO_RESULT','CANDIDATE_CONFIRMED'].includes(r.status))name.title='도매 응답 '+new Date(r.observed_at).toLocaleString('ko-KR');
   let status=r.status==='LOADING'&&r.retrying?'자동 재조회 중':labels[r.status]||'미확인';

@@ -268,7 +268,29 @@
  // Some master entries use "brand capsule (count) ingredient". A shorter
  // query can find the list, but the ingredient must still be proved in it.
  const ingredientTail=/^(.{2,}?(?:연질|경질)?캡슐)\(\d+캡슐\)([가-힣]{3,20})$/;
+ function liquidStem(r){
+  if(r?.kind!=='SALE'||r.candidate_filter||r.package_filter||r.context?.pack?.unit!=='ml')return '';
+  return r.query_text.match(/^([가-힣]{3,})큐액$/)?.[1]||'';
+ }
+ function liquidPreview(r,row,wanted){
+  const stem=liquidStem(r),id=row.wholesale_id;
+  if(!stem||!r.context.manufacturer||!['SAMWON','SEHWA'].includes(id))return null;
+  const preview=[];
+  for(const c of row.candidates){
+   if(!trusted(c,id)||Core.saleMaker(c.raw_manufacturer)!==Core.saleMaker(r.context.manufacturer))continue;
+   const label=key(c.raw_name),raw=key(c.raw_pack),prefix=stem+'q';
+   const parts=raw.match(/^(\d+(?:\.\d+)?)ml(?:[*×x]([1-9]\d{0,3})(?:개|병)?)?$/);
+   if(!label.startsWith(prefix)||!/^\d{0,3}$/.test(label.slice(prefix.length))||!parts||Number(parts[1])!==wanted.quantity)continue;
+   preview.push({name:c.raw_name,pack:c.raw_pack,price:priced(c)?c.price:null,
+    available:c.orderable===true&&!c.explicit_sold_out,sold:c.explicit_sold_out&&!c.orderable});
+  }
+  if(!preview.length)return null;
+  const label=preview.length===1&&preview[0].available?'후보 주문 가능':preview.length===1&&preview[0].sold?'후보 품절':'미확인';
+  return {...review(row,label+' · 상품명·포장 확인'),preview};
+ }
  function lookup(r,id){
+  const stemQ=liquidStem(r);
+  if(stemQ&&['SAMWON','SEHWA'].includes(id))return {...r,query_text:stemQ};
   if(r?.kind!=='SALE'||r.candidate_filter||!ingredientTail.test(key(r.context?.name))||
     !['BOKSAN','BAEKJE','SEHWA','SAMWON','GEOPHARM'].includes(id))return r;
   const stem=r.query_text.replace(/(?:연질|경질)?캡슐$/,'');
@@ -471,6 +493,8 @@
   if(!related.length){
    const wanted=r.package_filter||r.context.pack;
    if(wanted&&row.candidates.every(c=>c.supplier===id)){
+    const liquid=liquidPreview(r,row,wanted);
+    if(liquid)return liquid;
     const other=row.candidates.map(c=>listedFill(r,c));
     if(other.every(Boolean)){
      const labels=[...new Set(other.map(unitKey))];
