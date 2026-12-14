@@ -181,13 +181,16 @@ function retry(supplier,filter){liveTiming=null;const request=Core.normalizeRequ
 // A direct portal search may have cleared Samwon's grid since the last
 // app lookup. A confirmed empty response only shortens the wait for recovery.
 let samwonWasEmpty=false;
+function supplierLookup(request,id){
+ const planned=globalThis.Otc?.lookup?.(request,id)||request;
+ return extensionAtLeast(9,7)||!globalThis.Otc?planned:Otc.legacyLookup(planned,id);
+}
 function sendLookup(s,request,canRestart=true){
  const pending=state.results.get(s.id);
  const current=()=>state.attempts.get(s.id)===request.attempt&&state.results.get(s.id)===pending&&pending.status==='LOADING';
  const timer=setTimeout(()=>{if(current()){state.results.set(s.id,{wholesale_id:s.id,name:s.name,status:'TIMEOUT',mode:'LIVE'});render();}},65000);
  state.streams.push({close:()=>clearTimeout(timer)});
- const planned=globalThis.Otc?.lookup?.(request,s.id)||request;
- const lookup=extensionAtLeast(9,7)||!globalThis.Otc?planned:Otc.legacyLookup(planned,s.id);
+ const lookup=supplierLookup(request,s.id);
  if(s.id==='SAMWON'){
   const restartDelay=samwonWasEmpty?3800:8500;
   samwonWasEmpty=false;
@@ -618,7 +621,7 @@ document.addEventListener?.('onnuri-result',async event=>{
   const pending=state.results.get(s.id);
   pending.retrying=true;render();
   const retryRequest=Core.normalizeRequest({...request,attempt:crypto.randomUUID()});
-  const fresh=await requestSupplierDetail(s.id,retryRequest);
+  const fresh=await requestSupplierDetail(s.id,supplierLookup(retryRequest,s.id));
   if(state.attempts.get(s.id)!==value.attempt||state.results.get(s.id)!==pending)return;
   incoming=fresh||{status:'TIMEOUT',search_stage:'result-table'};
  }
@@ -697,7 +700,7 @@ document.addEventListener?.('onnuri-channel',event=>{
  const wasOnline=Object.values(pcChannels).includes('CHROME_CONNECTED');
  pcChannels=value.channels;setupControls();
  const onlineCount=Object.values(pcChannels).filter(x=>x==='CHROME_CONNECTED').length;
- $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(installed()?' · 사용 중인 확장 '+document.documentElement.dataset.onnuriExtension:'')+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,9)?' · 더샵 수출명 표기 상품까지 확인하려면 확장 0.9.9로 갱신하세요.':'');
+ $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(installed()?' · 사용 중인 확장 '+document.documentElement.dataset.onnuriExtension:'')+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,10)?' · 백제의 두 가지 상품표를 읽으려면 확장 0.9.10으로 갱신하세요.':'');
  if(hosted)$('device-connect').textContent=value.enabled?(onlineCount===8?'연결 다시 확인':'남은 '+(8-onlineCount)+'곳 접근 허용'):'8개 도매 연결';
  if(hosted&&setupArmed&&!value.enabled){document.dispatchEvent(new Event('onnuri-resume-install'));return;}
  if(value.enabled&&onlineCount)armSetup(false);

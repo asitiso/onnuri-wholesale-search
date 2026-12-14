@@ -145,7 +145,7 @@ async function searchPage(query,deadline=Date.now()+25000,prepared=false,expecte
  // Inspect committed product cells even when Chrome has deferred a layout
  // update. A header, a spinner or a repaint of the same rows is not a result.
  const dataText=()=>freshDocument?[...table.querySelectorAll('tr')].filter(tr=>tr.children.length===11&&tr.children[1]?.tagName==='TD').map(tr=>
-  [0,1,2,5,6,7].map(i=>(tr.children[i].textContent??tr.children[i].innerText).trim()).join('\u001f')).join('\n'):'';
+  [0,1,2,3,4,5,6,7].map(i=>(tr.children[i].textContent??tr.children[i].innerText).trim()).join('\u001f')).join('\n'):'';
  let previousText=table.innerText,previousDomText,previousData='',changed=false,signature='',stableSince=0;
  const noteChange=()=>{const text=table.innerText,products=dataText();if(text!==previousText||products!==previousData)changed=true;const next=freshDocument?text+'\u001e'+products:text;if(next!==signature){signature=next;stableSince=Date.now();}return next;};
  const observer=new MutationObserver(()=>{diagnosticFlags|=32;noteChange();stableSince=Date.now();recordState();});observer.observe(table,{subtree:true,childList:true,characterData:true});
@@ -207,9 +207,17 @@ async function searchPage(query,deadline=Date.now()+25000,prepared=false,expecte
   if(Date.now()<deadline&&changed&&table.isConnected===true&&!isLoading()&&(freshDocument?noteChange():table.innerText)===signature&&Date.now()-stableSince>=450&&!usableResult())return reply({status:'TIMEOUT',rows:[],source_complete:false},'EMPTY_UNCONFIRMED');
   return fail('TIMEOUT',Date.now()>=deadline?'DEADLINE':table.isConnected===false?'TABLE_REPLACED':!changed?'NO_MUTATION':'NOT_STABLE');
  }
-  const header=[...table.querySelector('tr').children].map(x=>x.innerText);if(!header[0]?.includes('보험코드')||!header[1]?.includes('품목')||!header[2]?.includes('규격')||!header[7]?.includes('단가'))return fail('FETCH_FAILED','HEADER_MISMATCH');
+  const columns=ProductCore.baekjeColumns(table.querySelector('tr'));
+  if(!columns)return fail('FETCH_FAILED','HEADER_MISMATCH');
   if(cancelled())return fail('CANCELLED','CANCELLED');
-  const rows=[...table.querySelectorAll('tr')].map(tr=>{const cells=[...tr.children].filter(x=>x.tagName==='TD');if(cells.length!==11)return null;const text=i=>cellValue(cells[i]);const add=[...cells[4].querySelectorAll('button')].find(b=>b.innerText.trim()==='담기');return {code:text(0),name:text(1),pack:text(2),manufacturer:text(6),price:text(7),price_unit:'PACK',evidence:{fresh_list:true,source_consistent:true},cart_ready:!!add&&!add.disabled&&text(5)!=='품절',orderable:add&&!add.disabled?true:null,explicit_sold_out:/^품절$/.test(text(5))};}).filter(r=>r&&r.name);
+  const rows=[...table.querySelectorAll('tr')].map(tr=>{
+   const cells=[...tr.children].filter(x=>x.tagName==='TD');if(cells.length!==11)return null;
+   const text=i=>cellValue(cells[i]),sold=text(5)==='품절';
+   const add=[...cells[columns.add].querySelectorAll('button')].find(b=>b.innerText.trim()==='담기');
+   const available=!!add&&!add.disabled&&!sold;
+   return {code:text(0),name:text(1),pack:text(2),manufacturer:text(columns.maker),price:text(columns.price),price_unit:'PACK',
+    evidence:{fresh_list:true,source_consistent:true},cart_ready:available,orderable:available?true:null,explicit_sold_out:sold};
+  }).filter(r=>r&&r.name);
   const empty=/검색(?:된)?\s*(?:결과|제품|상품|품목)?.{0,12}없|조회.{0,12}없/.test(table.innerText);
   if(!rows.length&&!empty)return reply({status:'TIMEOUT',rows:[],source_complete:false},'EMPTY_UNCONFIRMED');
   const count=table.parentElement?.innerText?.match(/총\s*([\d,]+)\s*(?:건|개)/);const total=count?Number(count[1].replaceAll(',','')):null;

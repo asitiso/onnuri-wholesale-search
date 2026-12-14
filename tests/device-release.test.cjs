@@ -966,3 +966,19 @@ test('삼원 첫 화면이 이미 비어 있어도 재조회하며 실패한 시
  reply({status:'NO_RESULT',source_complete:true,total_count:0,has_more:false,candidates:[]});
  tick(65000);assert.equal(status(),'검색 결과 없음');assert.equal(page.searches.length,8);
 });
+test('백제 일시 실패 후에도 첫 조회와 같은 축약어·성분·포장으로 재시도한다',async()=>{
+ const product={id:'qa-retry',name:'검사 연질캡슐(10C)시험성분',type:'SALE',manufacturer:'가상제약'};
+ const page=hostedPage(new Map(),[product]);
+ await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.10';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:{baekje:'CHROME_CONNECTED'}});
+ page.get('query').value=product.name;page.get('search-button').onclick();
+ const initial=page.searches[0].request;
+ assert.equal(initial.query_text,'검사');
+ page.send('onnuri-result',{supplier:'BAEKJE',attempt:initial.attempt,result:{status:'FETCH_FAILED'}});
+ const [first,second]=page.searches;assert.equal(second.supplier,'BAEKJE');
+ assert.notEqual(second.request.attempt,initial.attempt);assert.equal(second.request.query_text,'검사');
+ assert.equal(second.request.context.name,product.name);assert.equal(second.request.context.pack.quantity,10);
+ assert.deepEqual(second.request.context,first.request.context);
+ page.send('onnuri-result',{supplier:'BAEKJE',attempt:second.request.attempt,result:{status:'NO_RESULT',source_complete:true,total_count:0,has_more:false,candidates:[]}});
+ await page.ready();assert.equal(page.get('rows').children[0].children[1].textContent,'검색 결과 없음');assert.equal(page.searches.length,2);
+});

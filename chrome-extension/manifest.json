@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "센트럴 온누리 8개 도매 통합검색",
-  "version": "0.9.9",
+  "version": "0.9.10",
   "description": "8개 도매의 현재 상품·포장·가격을 조회합니다. 직원이 선택한 상품·포장과 수량을 도매 장바구니에 담고 반영 수량을 확인합니다.",
   "permissions": [
     "storage",

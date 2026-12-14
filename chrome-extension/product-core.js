@@ -412,7 +412,16 @@
    rowId:row.rowId,id:row.source_product_id,name:row.name,pack:row.pack,manufacturer:row.manufacturer
   })}));
  }
- return {SUPPLIERS,normalizeRequest,fromProduct,planQueries,parsePack,identity,rowFingerprint,candidate,selectResult,dispenseIdentity,dispenseResult,corroborateSaleRows,packEqual,saleRowMatches,supplementSaleResult,salePackMatches,saleMaker,displayPack,shopStock,selectHmpDetail};
+ // Baekje renders both layouts in the same session. Sort icons can be
+ // adjacent to a label. Keep search and cart on the same verified schema.
+ function baekjeColumns(header){
+  const labels=Array.from(header?.children||[],cell=>compact(cell.innerText).replace(/arrow_(?:upward|downward)$/,''));
+  const shape=labels.join('|');
+  if(shape!=='보험코드|품목|규격|수량|담기|재고|제약회사|단가|반품|이력|관심'&&
+     shape!=='보험코드|품목|규격|제약회사|단가|재고|수량|담기|반품|이력|관심')return null;
+  return {maker:labels.indexOf('제약회사'),price:labels.indexOf('단가'),quantity:labels.indexOf('수량'),add:labels.indexOf('담기')};
+ }
+ return {SUPPLIERS,normalizeRequest,fromProduct,planQueries,parsePack,identity,rowFingerprint,candidate,selectResult,dispenseIdentity,dispenseResult,corroborateSaleRows,packEqual,saleRowMatches,supplementSaleResult,salePackMatches,saleMaker,displayPack,shopStock,selectHmpDetail,baekjeColumns};
 });
 
 

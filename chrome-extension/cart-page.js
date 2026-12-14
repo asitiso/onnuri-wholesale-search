@@ -10,10 +10,14 @@ async function addBaekjeCart(target, quantity, actionId){
  const money=v=>Number(String(v||'').replaceAll(',','').replace(/원$/,'').trim());
  const tables=[...document.querySelectorAll('table')].filter(t=>visible(t)&&t.querySelector('th')?.innerText.includes('보험코드')&&t.querySelector('tr')?.innerText.includes('담기'));
  if(tables.length!==1)return blocked('검색 화면 확인');
- const matches=[...tables[0].querySelectorAll('tbody tr')].filter(r=>r.cells.length===11&&norm(text(r.cells[1]))===norm(target.name)&&norm(text(r.cells[2]))===norm(target.pack)&&norm(text(r.cells[6]))===norm(target.manufacturer)&&money(text(r.cells[7]))===target.price);
+ const layout=()=>globalThis.ProductCore?.baekjeColumns?.(tables[0].querySelector('tr'));
+ const cols=layout();if(!cols)return blocked('상품표 열 확인');
+ const sameItem=r=>r.cells.length===11&&norm(text(r.cells[1]))===norm(target.name)&&norm(text(r.cells[2]))===norm(target.pack)&&
+  norm(text(r.cells[cols.maker]))===norm(target.manufacturer)&&money(text(r.cells[cols.price]))===target.price;
+ const matches=[...tables[0].querySelectorAll('tbody tr')].filter(sameItem);
  if(matches.length!==1)return blocked('같은 상품·포장·현재 단가를 확인하지 못했습니다.');
- const row=matches[0],field=row.cells[3].querySelector('input[type=text],input[type=number]');
- const buttons=[...row.cells[4].querySelectorAll('button')].filter(b=>text(b)==='담기'&&visible(b)&&!b.disabled);
+ const row=matches[0],field=row.cells[cols.quantity].querySelector('input[type=text],input[type=number]');
+ const buttons=[...row.cells[cols.add].querySelectorAll('button')].filter(b=>text(b)==='담기'&&visible(b)&&!b.disabled);
  if(!visible(field)||field.disabled||field.readOnly||buttons.length!==1||text(row.cells[5])==='품절')return blocked('도매 수량 또는 담기 버튼 확인');
  function basketQuantity(){
   const cart=document.querySelector('.tbl_cart table');if(!visible(cart))return null;
@@ -41,7 +45,9 @@ async function addBaekjeCart(target, quantity, actionId){
  const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
  field.focus();set.call(field,String(quantity));field.dispatchEvent(new Event('input',{bubbles:true}));field.dispatchEvent(new Event('change',{bubbles:true}));
  await Promise.resolve();
- if(!row.isConnected||!buttons[0].isConnected||buttons[0].disabled||Number(field.value)!==quantity||basketQuantity()!==before)return blocked('도매 화면이 바뀌었습니다.');
+ if(!row.isConnected||layout()?.price!==cols.price||!sameItem(row)||text(row.cells[5])==='품절'||
+    row.cells[cols.quantity].querySelector('input[type=text],input[type=number]')!==field||
+    !buttons[0].isConnected||buttons[0].disabled||Number(field.value)!==quantity||basketQuantity()!==before)return blocked('도매 화면이 바뀌었습니다.');
  const receipt={id:actionId,result:{status:'SUBMIT_UNVERIFIED',before,expected:before+quantity}};
  globalThis.__onnuriCartLast=receipt;
  buttons[0].click();
