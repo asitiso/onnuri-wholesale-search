@@ -65,6 +65,7 @@ var PortalCart=(()=>{
     return id===t.source_id&&same(tx(link),t.name)&&same(tx(r.cells[1]),t.manufacturer)&&same(tx(r.cells[3]),t.pack);
    });
    const facts=new Map(all(pane,'#pInfo dt').map(dt=>[norm(tx(dt)).replace(':',''),tx(dt.nextElementSibling)]));
+   if(t.hmp_item_code&&!same(facts.get('상품코드'),t.hmp_item_code))return null;
    if(rows.length!==1||!same(tx(pane?.querySelector('#subListName')),t.name)||!same(facts.get('단위'),t.pack)||!same(facts.get('제조사'),t.manufacturer)||!same(tx(pane?.querySelector('#selectedSeller')),t.seller))return null;
    price=money(tx(pane.querySelector('#selectedPrice')));stock=money(tx(pane.querySelector('#selectedStock')));
    const terms=tx(pane),min=Number(terms.match(/최소주문수량\s*[:：]?\s*([\d,]+)\s*개/)?.[1]?.replaceAll(',',''))||1,step=Number(terms.match(/포장수량\s*[:：]?\s*([\d,]+)\s*개\s*단위/)?.[1]?.replaceAll(',',''))||1;

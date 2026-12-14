@@ -41,7 +41,7 @@ async function readTheShopResults(query, request, deadline) {
     const optionTitle=option=>text(part(option.closest('[class*="item_inner__"]'),'item_title')?.querySelector('strong'));
     const optionParts=option=>{
       const shown=text(part(option,'item_name'));
-      const tail=shown.match(/(?:^|\s)(\d+(?:\.\d+)?\s*(?:정|캡슐|포|병|매|개|관|T|C|EA|ml|밀리리터|g|그램|시럽(?=\s*\(포\))))\s*(?:\([^()]*\))?$/i);
+      const tail=shown.match(/(?:^|\s)(\d+(?:\.\d+)?\s*(?:정|캡슐|포|병|매|개|관|T|C|EA|ml|밀리리터|g|그램|시럽(?=\s*\(포\))|(?:겔|젤|연고|크림|로션|액|시럽)(?=\s*\((?:튜브|병|관)\))))\s*(?:\([^()]*\))?$/i);
       return tail?{pack:shown.slice(tail.index).trim(),spec:shown.slice(0,tail.index).trim()}:null;
     };
     const narrow=wanted?options.filter(o=>{

@@ -147,11 +147,11 @@ function candidateBox(r){const box=element('details',undefined,'supplier-candida
   const shopSale=state.request.kind==='SALE'&&r.wholesale_id==='THESHOP';
   const soldListing=shopSale&&c.explicit_sold_out;
   const spec=shopSale&&c.raw_spec&&c.raw_spec!=='-'?c.raw_spec:'';
-  const metadata=[c.raw_manufacturer,spec,c.raw_pack,c.seller,c.code_fields?.insurance_code].filter(Boolean);
+  const metadata=[c.raw_manufacturer,spec,c.raw_pack,c.seller,c.hmp_item_code?'상품코드 '+c.hmp_item_code:'',c.code_fields?.insurance_code].filter(Boolean);
   row.append(element('strong',c.raw_name),element('span',metadata.join(' · '),'candidate-meta'));
   const unit=c.price_unit==='PACK'?' / '+(c.raw_pack||'포장'):c.price_unit==='MINIMUM'?' / 최소단위':' · 가격단위 확인 필요';
   const price=Number.isFinite(c.price)?(soldListing?'품절 표시가 ':'')+c.price.toLocaleString('ko-KR')+'원'+unit:'상세 가격 미확인';
-  const available=c.explicit_sold_out?'품절':c.orderable===true?'주문 가능':'미확인';
+  const available=c.explicit_sold_out?'품절':c.orderable===true?'주문 가능':c.stock_signal==='ZERO'?'현재 재고 없음 · 주문 미확인':'미확인';
   row.append(element('span',available+(c.cart_ready&&!c.explicit_sold_out?' · 담기 가능':'')),element('span',price,'candidate-price'));
   if(soldListing){list.append(row);continue;}
   const dispensing=state.request.kind==='DISPENSE';
@@ -210,6 +210,13 @@ function siteAction(supplier, result) {
 }
 function displayOffer(r){
  if(globalThis.Otc)r=Otc.resolve(state.requests.get(r.wholesale_id)||state.request,r);
+ if(r.mode==='LIVE'&&r.status==='PRICE_ONLY'&&!r.package_offers?.length&&r.price&&r.candidates?.length){
+  const rows=r.candidates.filter(c=>c.price===r.price&&(!r.selected_source_id||r.selected_source_id===c.source_id)&&
+    (!r.confirmed_pack||r.confirmed_pack===c.raw_pack||r.confirmed_pack.endsWith(' · '+c.raw_pack))&&(!r.seller||c.seller===r.seller));
+  if(rows.length===1&&rows[0].stock_signal==='ZERO'&&rows[0].supplier===r.wholesale_id&&rows[0].evidence?.fresh_list&&
+     rows[0].evidence.source_consistent&&!rows[0].explicit_sold_out&&rows[0].orderable!==true)
+    return {...r,review_reason:'현재 재고 없음 · 주문 미확인',cart_ready:false,cart_item:null,cart_offers:[]};
+ }
  if(state.request.kind==='SALE'&&r.wholesale_id==='THESHOP'&&r.status==='SOLD_OUT'){
   // TheShop can publish its sold-out offers in several batches. A partial
   // list cannot establish a representative seller or a buyable price.
@@ -252,7 +259,7 @@ function render() {
   if(r.status==='MATCH_REVIEW')status='미확인 · 상품 선택';
   if(r.review_reason)status=r.review_reason;
   if(r.wholesale_id==='SEHWA'&&r.status==='LOGIN_REQUIRED')status='로그인 또는 세화 의약품 주문 화면 열기';
-  if(r.candidate_offer)status='선택 후보 · '+(r.candidate_offer.status==='AVAILABLE'?'주문 가능':r.candidate_offer.status==='SOLD_OUT'?'품절':'가격 확인');
+  if(r.candidate_offer)status='선택 후보 · '+(r.candidate_offer.status==='AVAILABLE'?'주문 가능':r.candidate_offer.status==='SOLD_OUT'?'품절':r.candidate_offer.stock_signal==='ZERO'?'현재 재고 없음 · 주문 미확인':'가격 확인');
   if(r.availability_basis==='EMPTY_SEARCH_RULE')status='검색 결과 없음 · 주문 여부 미확인';
   tr.append(name,element('td',(mock?'모의 · ':'')+status,r.status==='AVAILABLE'?'available':r.status==='SOLD_OUT'&&r.availability_basis!=='EMPTY_SEARCH_RULE'?'sold-out':'muted'));
   const hasPrice=r.match_grade==='EXACT'&&Number.isFinite(r.price)&&r.price>0;
@@ -260,7 +267,7 @@ function render() {
    const cell=element('td');
    for(const offer of r.package_offers){
     const amount=Number.isFinite(offer.price)?offer.price.toLocaleString('ko-KR')+'원':'가격 미확인';
-    const status=offer.status==='SOLD_OUT'?' · 품절':offer.status==='UNVERIFIED'?' · 주문 미확인':'';
+    const status=offer.status==='SOLD_OUT'?' · 품절':offer.status==='UNVERIFIED'?(offer.stock_signal==='ZERO'?' · 현재 재고 없음 · 주문 미확인':' · 주문 미확인'):'';
     cell.append(element('span',(mock?'모의 ':'')+offer.pack+' · '+amount+status,'pack-offer'));
    }
    tr.append(cell);
@@ -268,9 +275,9 @@ function render() {
    const cell=element('td');
    for(const item of r.preview.slice(0,3)){
     const price=item.price?item.price.toLocaleString('ko-KR')+'원':'가격 미확인';
-    const stock=r.preview.length>1?(item.sold?'품절 · ':item.available?'주문 가능 · ':'주문 미확인 · '):'';
+    const stock=item.stock_signal==='ZERO'?'현재 재고 없음 · ':r.preview.length>1?(item.sold?'품절 · ':item.available?'주문 가능 · ':'주문 미확인 · '):'';
     const maker=r.review_reason?.includes('제조사')&&item.manufacturer?item.manufacturer+' · ':'';
-    const label=item.name?item.name+' · ':'';
+    const label=(r.preview.length>1&&item.seller?item.seller+' · ':'')+(item.name?item.name+' · ':'');
     cell.append(element('span','후보 · '+label+maker+item.pack+' · '+stock+price,'pack-offer muted'));
    }
    if(r.preview.length>3)cell.append(element('small','외 '+(r.preview.length-3)+'개 · 후보 펼치기','muted'));
@@ -505,7 +512,7 @@ document.addEventListener?.('onnuri-channel',event=>{
  const wasOnline=Object.values(pcChannels).includes('CHROME_CONNECTED');
  pcChannels=value.channels;setupControls();
  const onlineCount=Object.values(pcChannels).filter(x=>x==='CHROME_CONNECTED').length;
- $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(installed()?' · 사용 중인 확장 '+document.documentElement.dataset.onnuriExtension:'')+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,7)?' · 더샵 중복 규격과 시럽 묶음은 확장 0.9.7로 갱신하세요.':'');
+ $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(installed()?' · 사용 중인 확장 '+document.documentElement.dataset.onnuriExtension:'')+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,8)?' · 품절·재고 표시와 중복 상품 확인은 확장 0.9.8로 갱신하세요.':'');
  if(hosted)$('device-connect').textContent=value.enabled?(onlineCount===8?'연결 다시 확인':'남은 '+(8-onlineCount)+'곳 접근 허용'):'8개 도매 연결';
  if(hosted&&setupArmed&&!value.enabled){document.dispatchEvent(new Event('onnuri-resume-install'));return;}
  if(value.enabled&&onlineCount)armSetup(false);

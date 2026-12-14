@@ -63,18 +63,23 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
       const link = tr.cells[2]?.querySelector('a');
       const ref = link?.getAttribute('href')?.match(/^javascript:searchTwoStepList\.searchSubList\(\s*'(\d+)'\s*,\s*'(\d+)'\s*,/);
       if (tr.cells.length !== 6 || !ref || tr.id !== 'mainList'+ref[1]) return fail('FETCH_FAILED');
-      entries.push({rowId:tr.id,row:{source_product_id:ref[2],manufacturer:txt(tr.cells[1]),name:txt(link),pack:txt(tr.cells[3]),price:null,price_unit:'UNKNOWN'}});
+      entries.push({tr,rowId:tr.id,listPrice:money(tr.cells[4]),row:{source_product_id:ref[2],manufacturer:txt(tr.cells[1]),name:txt(link),pack:txt(tr.cells[3]),price:null,price_unit:'UNKNOWN'}});
     }
     const detail = document.getElementById('area_supply_detail_s');
     if (!detail || new Set(entries.map(e=>e.row.source_product_id)).size !== entries.length) return fail('FETCH_FAILED');
     let changingOffer=null,preferSeller=null;
     const extraOffers=[];
+    const fingerprint = row => JSON.stringify([row.name,row.pack,row.manufacturer]);
+    const matchingEntries=row=>entries.filter(e=>fingerprint(e.row)===fingerprint(row));
+    const itemCode=()=>txt([...detail.querySelectorAll('#pInfo dt')].find(dt=>txt(dt).replace(/[\s:]/g,'')==='상품코드')?.nextElementSibling);
     const read = row => {
       if (!visible(detail) || txt(detail.querySelector('#subListName')) !== row.name) return null;
       const info = new Map([...detail.querySelectorAll('#pInfo dt')].map(dt=>[txt(dt).replace(/[\s:]/g,''),txt(dt.nextElementSibling)]));
       if (info.get('단위') !== row.pack || info.get('제조사') !== row.manufacturer) return null;
       const code = info.get('보험코드');
       if (byCode && code !== query) return null;
+      const productCode=info.get('상품코드'),peers=matchingEntries(row),duplicate=peers.length>1;
+      if(duplicate&&(!/^\d{1,18}$/.test(productCode||'')||peers.some(e=>e.row.hmp_item_code===productCode&&e.row!==row)))return null;
       const offerRows = [...detail.querySelectorAll('.tbl_supply .subListBody')];
       const offers = offerRows.filter(visible);
       const selected = offers.find(tr=>tr.querySelector('input[type=radio]:checked'));
@@ -84,8 +89,9 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
       const soldOut = tr => /품절/.test(txt(tr.cells[4])) || [...(tr.cells[4]?.querySelectorAll('img') || [])].some(img=>visible(img) && /품절/.test(img.alt));
       const allSold = offers.length > 0 && offers.length === offerRows.length && txt(document.querySelector('#comboSupply')) === '입점업체 전체' &&
         offers.every(tr=>tr.cells.length === 5 && soldOut(tr));
-      const identity = {insurance_code:/^\d{9}$/.test(code || '') ? code : '',evidence:{fresh_list:true,detail_confirmed:true,source_consistent:true}};
-      if (allSold) return {...identity,explicit_sold_out:true,cart_ready:false};
+      const identity = {insurance_code:/^\d{9}$/.test(code || '') ? code : '',evidence:{fresh_list:true,detail_confirmed:true,source_consistent:true},
+        ...(duplicate?{hmp_item_code:productCode}:{})};
+      if (allSold) return duplicate?null:{...identity,explicit_sold_out:true,cart_ready:false};
       const wantedSeller=preferSeller||filter?.row_fingerprint;
       if (wantedSeller && ProductCore.rowFingerprint({...row,seller}) !== wantedSeller) {
         const matching=offers.filter(tr=>tr.cells.length===5 && ProductCore.rowFingerprint({...row,seller:txt(tr.cells[1])})===wantedSeller);
@@ -101,6 +107,14 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
       const normal = money(selected.cells[2]), discounted = money(selected.cells[3]);
       // The selected offer must agree with the displayed payable supply price.
       if (supplyPrice !== null && supplyPrice !== normal && supplyPrice !== discounted) return null;
+      if(duplicate){
+        // The list master ID and the selected supplier's product code are
+        // different identifiers. Use the former to open a row, then require
+        // an unambiguous list price and a fresh, matching selected offer.
+        const entry=peers.find(e=>e.row===row);
+        if(!entry?.listPrice||entry.listPrice!==supplyPrice||peers.filter(e=>e.listPrice===supplyPrice).length!==1||
+           document.getElementById(entry.rowId)!==entry.tr||!table.contains(entry.tr)||money(entry.tr.cells[4])!==entry.listPrice)return null;
+      }
       const button = detail.querySelector('#shoppitnCartBtn'), quantity = detail.querySelector('#stockInputBox');
       const enabled = node => visible(node) && !node.disabled && node.getAttribute('aria-disabled') !== 'true';
       const available = !soldOut(selected) && stockPositive(selected.cells[4]) && stockPositive(detail.querySelector('#selectedStock')) &&
@@ -117,8 +131,8 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
       if (filter) return row.source_product_id === filter.source_id;
       return !pack || (request.kind==='SALE'?ProductCore.salePackMatches(pack,row):ProductCore.packEqual(pack, ProductCore.parsePack(row.pack)));
     }).slice(0,filter ? 1 : byCode || pack ? 6 : 1);
-    const fingerprint = row => JSON.stringify([row.name,row.pack,row.manufacturer]);
-    const seen = entries.map(e=>fingerprint(e.row));
+    const initialPrice=money(detail.querySelector('#selectedPrice'));
+    if(!filter)targets.sort((a,b)=>Number(matchingEntries(a.row).length>1&&a.listPrice===initialPrice)-Number(matchingEntries(b.row).length>1&&b.listPrice===initialPrice));
     const offerState=()=>[...detail.querySelectorAll('.tbl_supply .subListBody')].map(tr=>txt(tr)).join('|');
     function nextDetailChange(){
       if(typeof MutationObserver!=='function')return pause();
@@ -128,28 +142,33 @@ async function readHmpResults(query, request, deadline, openForStaff=false) {
         observer.observe(detail,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','disabled','checked']});
       });
     }
-    for (const {row,rowId} of targets) {
+    for (const {row,rowId,listPrice} of targets) {
       check();
-      if (seen.filter(s=>s===fingerprint(row)).length !== 1) continue;
-      let value = read(row);
+      const peers=matchingEntries(row),duplicate=peers.length>1;
+      if(duplicate&&(!listPrice||peers.filter(e=>e.listPrice===listPrice).length!==1))continue;
+      let value = duplicate?null:read(row);
       if (!value) {
         // A later click may replace the product facts and the offers separately.
         // Require new offer rows as well as the matching current detail.
         const old = detail.querySelector('.tbl_supply .subListBody'),oldOffers=offerState();
+        const priorCode=duplicate?itemCode():'',priorPrice=duplicate?money(detail.querySelector('#selectedPrice')):null;
         if (changingOffer !== row.source_product_id && !ProductCore.selectHmpDetail(document,{...row,rowId})) continue;
         const until = Math.min(deadline, Date.now()+(byCode?5500:2800));
         let refreshed=false;
         while (Date.now()<until) {
           check();
           if(!refreshed)refreshed=!old||!old.isConnected||old!==detail.querySelector('.tbl_supply .subListBody')||offerState()!==oldOffers;
-          if (changingOffer === row.source_product_id || refreshed) value=read(row);
+          // The price may change before the item code when switching between
+          // two identical labels. Never pair a prior code with a new price.
+          if ((changingOffer === row.source_product_id || refreshed) &&
+              (!duplicate || priorPrice===listPrice || itemCode()!==priorCode)) value=read(row);
           if (value) break;
           await nextDetailChange();
         }
       }
       if (value) {
         Object.assign(row,value);
-        if(!filter&&!openForStaff&&request.kind==='SALE'&&value.orderable&&value.min_order>1&&ProductCore.saleRowMatches(request,'HMP',row)){
+        if(!duplicate&&!filter&&!openForStaff&&request.kind==='SALE'&&value.orderable&&value.min_order>1&&ProductCore.saleRowMatches(request,'HMP',row)){
           const offers=[...detail.querySelectorAll('.tbl_supply .subListBody')].filter(tr=>visible(tr)&&tr.cells.length===5&&txt(tr.cells[1])!==value.seller&&/^[\d,]+$/.test(txt(tr.cells[4]))&&Number(txt(tr.cells[4]).replaceAll(',',''))>0)
             .map(tr=>({seller:txt(tr.cells[1]),price:money(tr.cells[3])||money(tr.cells[2])})).filter(o=>o.seller&&o.price).sort((a,b)=>a.price-b.price).slice(0,3);
           for(const offer of offers){

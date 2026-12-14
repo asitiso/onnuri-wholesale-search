@@ -45,7 +45,15 @@ async function searchSamwonPage(query,deadline,request={},traceRound,expectedJob
   // A new row identity (or removal of all old rows) is required even on retry.
   if(trs.some(tr=>oldRows.includes(tr))||(!trs.length&&!oldRows.length&&current===list))continue;
   progress('RESULT_WAIT',256|(Number.isSafeInteger(total)&&total>=0?512:0));
-  const rows=trs.map(tr=>{const c=[...tr.children];if(c.length!==12)return null;const text=i=>c[i].innerText.trim(),add=c[10].querySelector('button'),stock=text(6);return {code:text(0),manufacturer:text(1),name:text(2),pack:text(3),price:text(5),price_unit:'PACK',cart_ready:!!add&&!add.disabled&&/^[\d,]+$/.test(stock)&&Number(stock.replaceAll(',',''))>0,orderable:/^[\d,]+$/.test(stock)&&Number(stock.replaceAll(',',''))>0&&add&&!add.disabled?true:null,explicit_sold_out:false,evidence:{fresh_list:true,detail_confirmed:false,source_consistent:true}};}).filter(Boolean).slice(0,200);
+  const rows=trs.map(tr=>{
+   const c=[...tr.children];if(c.length!==12)return null;
+   const text=i=>c[i].innerText.trim(),add=c[10].querySelector('button'),stock=text(6);
+   const available=/^(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)$/.test(stock)&&Number(stock.replaceAll(',',''))>0&&!!add&&!add.disabled;
+   const sold=/^(?:품절|재고\s*없음)$/.test(stock);
+   return {code:text(0),manufacturer:text(1),name:text(2),pack:text(3),price:text(5),price_unit:'PACK',
+    cart_ready:available,orderable:available?true:null,explicit_sold_out:sold,...(stock==='0'?{stock_signal:'ZERO'}:{}),
+    evidence:{fresh_list:true,detail_confirmed:false,source_consistent:true}};
+  }).filter(Boolean).slice(0,200);
   const next=JSON.stringify(rows);if(next!==signature){signature=next;since=Date.now();continue;}if(Date.now()-since<450)continue;
   if(!Number.isSafeInteger(total)||total<0||total<rows.length)return fail('FETCH_FAILED');
   const header=scope?.querySelector('tr')?.innerText||'';if(!['보험코드','제조사','제품명','규격','단가','재고'].every(t=>header.includes(t)))return fail('FETCH_FAILED');

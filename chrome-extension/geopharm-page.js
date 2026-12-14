@@ -94,7 +94,8 @@ async function searchGeopharmPage(query,deadline,request={},expectedJobId){
    const detailPack=packKey((fields['규격구분']||'').replace(/\s+\/\s+[^/]*$/,'')),listPack=packKey(raw.pack);
    if(fields['제품코드']!==raw.source_product_id||compact(fields['제품명'])!==raw.name||!listPack||detailPack!==listPack)return null;
    const stock=fields['재고수량']||'',add=doc.querySelector('#btn_add_cart'),sold=stock==='품절';
-   return {...raw,detail_code:fields['제품코드'],detail_pack:fields['규격구분'],price:fields['단가']||null,price_unit:fields['단가']?'PACK':'UNKNOWN',cart_ready:!!add&&!add.disabled&&/^[\d,]+$/.test(stock)&&Number(stock.replaceAll(',',''))>0,orderable:/^[\d,]+$/.test(stock)&&Number(stock.replaceAll(',',''))>0&&add&&!add.disabled?true:null,explicit_sold_out:sold,evidence:{fresh_list:true,detail_confirmed:true,source_consistent:true}};
+   const zero=stock==='0'&&text(currentItem(raw)?.tr.children[5])==='0';
+   return {...raw,...(zero?{stock_signal:'ZERO'}:{}),detail_code:fields['제품코드'],detail_pack:fields['규격구분'],price:fields['단가']||null,price_unit:fields['단가']?'PACK':'UNKNOWN',cart_ready:!!add&&!add.disabled&&/^[\d,]+$/.test(stock)&&Number(stock.replaceAll(',',''))>0,orderable:/^[\d,]+$/.test(stock)&&Number(stock.replaceAll(',',''))>0&&add&&!add.disabled?true:null,explicit_sold_out:sold,evidence:{fresh_list:true,detail_confirmed:true,source_consistent:true}};
   };
   const waitDetail=async(raw,previous)=>{
    let stableDoc,stableValue,detailSince=Date.now();

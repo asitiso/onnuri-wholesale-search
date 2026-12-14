@@ -49,6 +49,7 @@ function readBoksanPage(query){
   }
   const source_product_id=productIds.size===1?[...productIds][0]:'';
   rows.push({code:text(cells[0]),source_product_id,manufacturer:text(cells[1]),name:text(cells[2]),pack:text(cells[3]),price:text(cells[5]),price_unit:'PACK',evidence:{fresh_list:true,source_consistent:true},
+   ...(stock==='0'?{stock_signal:'ZERO'}:{}),
    quantity_enabled:!!quantity,orderable:quantity&&positive&&!sold?true:null,explicit_sold_out:sold});
  }
  const current=new URL(location.href);

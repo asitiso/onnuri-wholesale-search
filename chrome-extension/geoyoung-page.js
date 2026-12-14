@@ -141,6 +141,14 @@ async function searchGeoyoungPage(query,deadline,request={}){
     // fields must independently match, retaining brand and BTL/PTP variants.
     const annotatedTitle=/^\((?:판매원|유통|유통사):[^()]+\)$/.test(suffix)&&labelledMatch(item.raw)&&uniqueLabelled;
     const operationalTitle=modalTitle===rowTitle&&labelledMatch(item.raw)&&uniqueLabelled;
+    // Some listings omit the final 정. Require the package, the full name
+    // in the manual, the maker and every annotation after the brand to agree.
+    const brand=shortListName(item.raw),original=norm(item.raw.name);
+    const tabletTitle=request.kind==='SALE'&&/^\d+t(?:\(ptp\))?$/.test(packKey(pack))&&brand.length>=2&&
+     !/(?:정|서방|장용|연질|캡슐|시럽|산|액)$/.test(brand)&&original.startsWith(brand)&&
+     norm(title)===brand+'정'+original.slice(brand.length)&&norm(shortName)===brand+'정'&&
+     !!companyKey(manufacturer)&&companyKey(manufacturer)===companyKey(item.raw.manufacturer)&&
+     fresh.allRows.filter(tr=>norm(text(tr.children[3]))===original&&packKey(text(tr.children[4]))===packKey(pack)).length===1;
     const allFields=!!title&&!!shortName&&!!manufacturer&&!!pack;
     // A lot date can be embedded in the list title but omitted by the
     // manual. Accept that annotation only when the current detail's own
@@ -157,7 +165,7 @@ async function searchGeoyoungPage(query,deadline,request={}){
     // The dialog shell/table appears before its asynchronously loaded fields.
     // Incomplete identity is pending, never a completed mismatch to close.
     if(!allFields||norm(title)==='제품메뉴얼')return null;
-    return {dialog,table,valid:sameDetail()&&(exactTitle||annotatedTitle||operationalTitle||codedExpiry)&&packKey(pack)===packKey(item.raw.pack)};
+    return {dialog,table,valid:sameDetail()&&(exactTitle||annotatedTitle||operationalTitle||tabletTitle||codedExpiry)&&packKey(pack)===packKey(item.raw.pack)};
    },()=>{guard();if(!sameDetail())throw 'FETCH_FAILED';guard();popupButton.click();},detailUntil());
    if(!freshDialog){noteFailure();return null;}
    if(!freshDialog.valid)noteFailure('DIALOG');
@@ -182,7 +190,9 @@ async function searchGeoyoungPage(query,deadline,request={}){
    hasPrice=true;
    const qty=document.querySelector('#product-detail-qty'),add=document.querySelector('#product-detail-btn-add-product');
    const stock=text(item.tr.children[5]),sold=stock==='품절',positive=/^(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)$/.test(stock)&&Number(stock.replaceAll(',',''))>0;
+   const detailStock=labelled(['재고수량']);
    Object.assign(item.raw,{detail_code:detail.code,detail_pack:detail.pack,price:detail.price,price_unit:'PACK',quantity_enabled:!!qty&&!qty.disabled&&!qty.readOnly,
+    ...(stock==='0'&&detailStock==='0'?{stock_signal:'ZERO'}:{}),
     explicit_sold_out:sold,cart_ready:!sold&&!!(positive&&qty&&!qty.disabled&&!qty.readOnly&&add&&!add.disabled),orderable:sold?false:positive&&qty&&!qty.disabled&&!qty.readOnly&&add&&!add.disabled?true:null,
     evidence:{fresh_list:true,detail_confirmed:true,source_consistent:true}});
   };

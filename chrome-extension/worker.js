@@ -213,7 +213,20 @@ async function searchPage(query,deadline=Date.now()+25000,prepared=false,expecte
   const empty=/검색(?:된)?\s*(?:결과|제품|상품|품목)?.{0,12}없|조회.{0,12}없/.test(table.innerText);
   if(!rows.length&&!empty)return reply({status:'TIMEOUT',rows:[],source_complete:false},'EMPTY_UNCONFIRMED');
   const count=table.parentElement?.innerText?.match(/총\s*([\d,]+)\s*(?:건|개)/);const total=count?Number(count[1].replaceAll(',','')):null;
-  const source_complete=rows.length===0?empty&&loadingSeen:total!==null&&total===rows.length&&rows.length<=200;
+  // The count below the search grid belongs to the cart. On a small
+  // virtualized list both spacer sections must be empty and all rows fit.
+  const fullGrid=()=>{
+   const viewport=table.parentElement;
+   if(!rows.length||rows.length>=200||!viewport?.classList?.contains('q-virtual-scroll')||
+      !viewport.clientHeight||viewport.scrollHeight>viewport.clientHeight+1||viewport.scrollTop!==0||
+      !loadingContainer||loadingContainer.querySelector('.q-pagination,.q-table__bottom')||
+      loadingContainer.querySelector('[role="checkbox"][aria-checked="true"]'))return false;
+   const bands=Array.from(table.tBodies||[]);
+   if(bands.length!==3||!bands[1].classList.contains('q-virtual-scroll__content')||
+     ![bands[0],bands[2]].every(b=>b.classList.contains('q-virtual-scroll__padding')&&b.getBoundingClientRect().height===0))return false;
+   return bands[1].rows.length===rows.length&&Array.from(bands[1].rows).every(tr=>tr.cells.length===11&&tr.getBoundingClientRect().height>0);
+  };
+  const source_complete=rows.length===0?empty&&loadingSeen:total===null?fullGrid():total===rows.length&&rows.length<=200;
   guardQuery(query);if(table.isConnected!==true)return fail('FETCH_FAILED','TABLE_REPLACED');
   if(rows.length||source_complete)globalThis.__centralBaekjeReady=true;
   return reply({status:rows.length?'OK':'NO_RESULT',rows:rows.slice(0,200),source_complete,has_more:!source_complete,total_count:total??rows.length},'COMPLETE');

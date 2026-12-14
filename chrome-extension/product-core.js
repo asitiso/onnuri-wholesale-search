@@ -74,6 +74,8 @@
   const raw_name=string(row.name??row.raw_name),raw_manufacturer=string(row.manufacturer??row.raw_manufacturer),raw_pack=string(row.pack??row.raw_pack),code=string(row.code);
   const pkg=parsePack(raw_pack),price=money(row.price),basis=['PACK','MINIMUM'].includes(row.price_unit)?row.price_unit:'UNKNOWN';
   return {supplier,seller:string(row.seller,100),cart_ready:row.cart_ready===true,
+   ...(row.stock_signal==='ZERO'&&row.orderable!==true&&!row.explicit_sold_out&&row.evidence?.fresh_list&&row.evidence?.source_consistent?{stock_signal:'ZERO'}:{}),
+   ...(supplier==='HMP'&&/^\d{1,18}$/.test(row.hmp_item_code||'')&&row.evidence?.detail_confirmed?{hmp_item_code:row.hmp_item_code}:{}),
    ...(supplier==='THESHOP'&&string(row.spec)?{raw_spec:string(row.spec)}:{}),
    ...(supplier==='THESHOP'&&string(row.list_name)&&row.evidence?.detail_confirmed?{list_name:string(row.list_name)}:{}),
    ...(Number.isSafeInteger(row.min_order)&&row.min_order>1?{min_order:row.min_order}:{}),...(Number.isSafeInteger(row.order_step)&&row.order_step>1?{order_step:row.order_step}:{}),
@@ -111,7 +113,12 @@
   }
   if(labelAmounts.some(([,n,u])=>!['g','ml'].includes(countUnit(u))&&Number(n)!==1))return false;
   if(!amountIsSingle(raw))return false;
-  const value=compact(raw).replace(/\/(?:병|관)$/,'');
+  let value=compact(raw).replace(/\/(?:병|관)$/,'');
+  const container=value.match(/^1(겔|젤|연고|크림|로션|액|시럽)\((?:튜브|병|관)\)$/);
+  if(container){
+   if(!compact(name).endsWith(container[1])||!/^\d+(?:\.\d+)?(?:그램|g|밀리리터|ml)$/.test(compact(spec)))return false;
+   value='1개';
+  }
   if(/[*×x]\s*\d|세트|묶음/i.test(name))return false;
   const pkg=parsePack(value);
   const amount=labelAmounts.find(([,n,u])=>countUnit(u)===wanted.unit&&Number(n)===wanted.quantity);
@@ -210,6 +217,7 @@
  function cartItem(c){
   if(!c?.orderable||c.explicit_sold_out||c.price_unit!=='PACK'||c.price===null||!c.evidence.fresh_list||!c.evidence.source_consistent)return null;
   return {name:c.raw_name,pack:c.raw_pack,manufacturer:c.raw_manufacturer,price:c.price,seller:c.seller,source_id:c.source_id||c.code_fields.local_code||null,
+   ...(c.supplier==='HMP'&&c.hmp_item_code?{hmp_item_code:c.hmp_item_code}:{}),
    ...(c.supplier==='THESHOP'&&c.list_name?{list_name:c.list_name}:{}),
    ...(c.supplier==='THESHOP'&&c.raw_spec&&c.raw_spec!=='-'?{spec:c.raw_spec}:{}),
    ...(c.supplier==='THESHOP'&&c.code_fields?.insurance_code?{insurance_code:c.code_fields.insurance_code}:{}),
@@ -272,8 +280,11 @@
    if(pack){
     const key=JSON.stringify([pack,price]);
     const existing=packages.get(key);
-    if(!existing)packages.set(key,{pack,price,status});
-    else if(status==='AVAILABLE'||existing.status==='SOLD_OUT'&&status==='UNVERIFIED')existing.status=status;
+    if(!existing)packages.set(key,{pack,price,status,...(status==='UNVERIFIED'&&c.stock_signal==='ZERO'?{stock_signal:'ZERO'}:{})});
+    else {
+     if(status==='AVAILABLE'||existing.status==='SOLD_OUT'&&status==='UNVERIFIED')existing.status=status;
+     if(status!=='UNVERIFIED'||c.stock_signal!=='ZERO')delete existing.stock_signal;
+    }
    }
    const item=status==='AVAILABLE'&&pack?cartItem(c):null;
    if(item)purchases.set(JSON.stringify(item),item);
@@ -389,7 +400,7 @@
    if(!c.orderable&&!c.explicit_sold_out&&packPrice===null)return {...out,review_reason:'도매에서 선택한 후보의 주문 상태와 포장가를 제공하지 않았습니다.'};
   return {...out,status:'CANDIDATE_CONFIRMED',match_grade:'CANDIDATE',selected_candidate:true,selected_source_id:c.source_id||null,seller:c.seller,cart_ready:c.cart_ready,cart_item:cartItem(c),
     confirmed_candidate:{name:c.raw_name,pack:c.raw_pack,manufacturer:c.raw_manufacturer},
-    candidate_offer:{status:c.explicit_sold_out?'SOLD_OUT':c.orderable?'AVAILABLE':'PRICE_ONLY',price:packPrice}};
+    candidate_offer:{status:c.explicit_sold_out?'SOLD_OUT':c.orderable?'AVAILABLE':'PRICE_ONLY',price:packPrice,...(c.stock_signal==='ZERO'?{stock_signal:'ZERO'}:{})}};
   }
   if(!filter&&r.kind==='SALE')enough=verifiedBrandPack(r,c)||(compatible(r,c)&&!!(r.package_filter||context.pack)&&!!context.manufacturer&&company(context.manufacturer)===c.identity.manufacturer_key);
   if(!enough||!c.evidence.fresh_list||!c.evidence.source_consistent)return filter?{...out,review_reason:'도매의 최신 목록과 상세를 대조하지 못했습니다.'}:out;

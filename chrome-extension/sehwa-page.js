@@ -24,6 +24,14 @@ async function searchSehwaPage(query, deadline, request = {}) {
   try { return loading(info, 'phyInfo.loading'); } catch { return false; }
  };
  const getRows = () => [...(list.querySelector('table.list')?.querySelectorAll('tr') || [])];
+ // Sehwa puts its status icon in the same cell as the item label. Keep it
+ // out of the name comparison, but only for a separate visible status node.
+ const rowName = cell => {
+  const label=text(cell),children=Array.from(cell.children||[]);
+  const badges=children.filter(n=>n.classList?.contains('phy-icon')&&n.getClientRects?.().length&&text(n)==='품절');
+  const name=text(children.at(-1));
+  return badges.length===1&&name&&normalized(label)===normalized('품절'+name)?{name,badge:true}:{name:label,badge:false};
+ };
  let sawAutoLoading = false;
  // Observe both explicit loaders; the polling timer also detects cancellation without a DOM mutation.
  const waitFor = (check, action, stopAt = deadline, timeoutStatus = 'TIMEOUT') => new Promise((resolve, reject) => {
@@ -82,10 +90,12 @@ async function searchSehwaPage(query, deadline, request = {}) {
     items: data.slice(0, 200).map(tr => {
      const input = tr.children[5].querySelector('input'), stock = text(tr.children[3]);
      const quantity_enabled = !!input && !input.disabled && !input.readOnly;
-     const raw = {name:text(tr.children[0]), pack:text(tr.children[1]), manufacturer:text(tr.children[2]), price:text(tr.children[4]), price_unit:'PACK', quantity_enabled, explicit_sold_out:stock === '품절', orderable:null, evidence:{fresh_list:true, detail_confirmed:false, source_consistent:false}};
-     if (quantity_enabled && /^(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)$/.test(stock) && Number(stock.replaceAll(',', '')) > 0 && !raw.explicit_sold_out) raw.orderable = true;
+     const {name,badge}=rowName(tr.children[0]);
+     const raw = {name, pack:text(tr.children[1]), manufacturer:text(tr.children[2]), price:text(tr.children[4]), price_unit:'PACK', quantity_enabled, explicit_sold_out:stock === '품절'||badge&&stock==='0', orderable:null, evidence:{fresh_list:true, detail_confirmed:false, source_consistent:false}};
+     if (quantity_enabled && /^(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)$/.test(stock) && Number(stock.replaceAll(',', '')) > 0 && !badge && !raw.explicit_sold_out) raw.orderable = true;
+     if(!badge&&stock==='0')raw.stock_signal='ZERO';
      raw.row_fingerprint = core.rowFingerprint(raw);
-     return {tr, raw};
+     return {tr, raw, badge, stock};
     })
    };
   }, () => {
@@ -97,8 +107,11 @@ async function searchSehwaPage(query, deadline, request = {}) {
   const result = () => ({status:'OK', rows:fresh.items.map(item => item.raw), source_complete:!fresh.has_more, has_more:fresh.has_more});
   const stableList = () => {
    const current = getRows().slice(1);
-   return !loading(list, 'physic.loading') && current.length === fresh.all.length && fresh.all.every((row, index) => row === current[index]) && fresh.items.every(({tr,raw}) =>
-    core.rowFingerprint({name:text(tr.children[0]),pack:text(tr.children[1]),manufacturer:text(tr.children[2])}) === raw.row_fingerprint && text(tr.children[4]) === raw.price);
+   return !loading(list, 'physic.loading') && current.length === fresh.all.length && fresh.all.every((row, index) => row === current[index]) && fresh.items.every(({tr,raw,badge,stock}) =>{
+    const label=rowName(tr.children[0]);
+    return badge===label.badge&&stock===text(tr.children[3])&&
+     core.rowFingerprint({name:label.name,pack:text(tr.children[1]),manufacturer:text(tr.children[2])})===raw.row_fingerprint&&text(tr.children[4])===raw.price;
+   });
   };
   if (request.candidate_filter && (request.candidate_filter.supplier !== 'SEHWA' || request.candidate_filter.source_id || !request.candidate_filter.row_fingerprint)) return result();
   const selectedFingerprint = request.candidate_filter?.row_fingerprint;

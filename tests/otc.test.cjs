@@ -12,6 +12,16 @@ function assess(name,rows,id='SEHWA',complete=true){
  const answer=Core.selectResult(q,id,{status:'OK',rows,source_complete:complete});
  return Otc.resolve(q,{...answer,wholesale_id:id,mode:'LIVE'});
 }
+test('튜브 개수와 한 튜브의 용량을 분리해 다른 포장을 설명한다',()=>{
+ const raw=sale('가상겔(튜브) 10g','1EA',{seller:'예시'});
+ const r=assess('가상겔 20g',[raw],'HMP',false);
+ assert.equal(r.status,'MATCH_REVIEW');assert.match(r.review_reason,/조회된 포장 10g/);assert.ok(!r.price&&!r.cart_item);
+ const wanted={quantity:10,unit:'g'},item={name:'가상겔',spec:'10그램',pack:'1겔 (튜브)'};
+ assert.equal(Core.salePackMatches(wanted,item),true);
+ for(const delta of [{name:'가상연고'},{spec:'20그램'},{pack:'2겔 (튜브)'},{spec:''}]){
+  assert.equal(Core.salePackMatches(wanted,{...item,...delta}),false);
+ }
+});
 test('일반약의 포장어를 표준화하고 검색에는 브랜드 숫자와 제형을 남긴다',()=>{
  for(const [name,quantity,unit,query,content] of [
   ['시험연고10그람',10,'g','시험연고'],['시험크림0.1% 5그램',5,'g','시험크림'],
