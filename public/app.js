@@ -259,12 +259,20 @@ function render() {
  const observations=[...state.results.values()];
  const rows=Core.corroborateSaleRows(request,observations,id=>!state.requests.get(id)?.candidate_filter).map(displayOffer);
  showPackChoices(rows);
- const comparable=rows.filter(r=>r.mode===(mock?'MOCK':'LIVE')&&r.status==='AVAILABLE'&&r.match_grade==='EXACT'&&Number.isFinite(r.price)&&r.price>0);
- // Only the same selected PMIT package can contribute to a cross-supplier comparison.
- const canCompare=request.kind==='SALE' && !!(request.package_filter||request.context?.pack) && comparable.length>=2 &&
-  !comparable.some(r=>r.selected_candidate) && comparable.every(r=>r.price_basis==='VAT_INCLUDED'||r.price_basis==='VAT_EXCLUDED') &&
-  new Set(comparable.map(r=>r.price_basis)).size===1;
+ // Only compare exact, orderable, live offers for the selected sales pack.
+ // Displayed prices are not adjusted for tax, rebates or minimum quantities.
+ const comparable=rows.filter(r=>r.mode===(mock?'MOCK':'LIVE')&&r.status==='AVAILABLE'&&r.match_grade==='EXACT'&&
+  !r.selected_candidate&&!r.candidate_offer&&!state.requests.get(r.wholesale_id)?.candidate_filter&&
+  Number.isSafeInteger(r.price)&&r.price>0);
+ const pack=request.package_filter||request.context?.pack;
+ const samePack=request.kind==='SALE'&&!!pack?.unit&&pack.quantity>0&&comparable.length>=2;
+ const knownBases=comparable.map(r=>r.price_basis).filter(b=>b==='VAT_INCLUDED'||b==='VAT_EXCLUDED');
+ const differentTax=samePack&&new Set(knownBases).size>1;
+ const displayed=samePack&&knownBases.length<comparable.length;
+ const canCompare=samePack&&!differentTax;
  const minimum=canCompare?Math.min(...comparable.map(r=>r.price)):null;
+ const winners=canCompare?comparable.filter(r=>r.price===minimum):[];
+ $('difference-title').textContent=displayed?'표시가 차액':'최저가와 차액';
  $('difference-title').hidden=!canCompare;body.replaceChildren();
  for(const r of rows){
   const tr=element('tr'), name=element('td',r.name);
@@ -308,7 +316,11 @@ function render() {
    tr.append(cell);
   }else tr.append(element('td',isDispense?'—':r.candidate_offer&&Number.isFinite(r.candidate_offer.price)?r.candidate_offer.price.toLocaleString('ko-KR')+'원 (선택 후보)':hasPrice?(mock?'모의 ':'')+r.price.toLocaleString('ko-KR')+'원':'—'));
   const delta=element('td');delta.hidden=!canCompare;
-  if(canCompare&&comparable.includes(r))delta.textContent=r.price===minimum?'최저가':'+'+(r.price-minimum).toLocaleString('ko-KR')+'원';
+  if(canCompare&&comparable.includes(r)){
+   if(r.price===minimum){
+    delta.textContent=winners.length>1?'공동 최저가':'최저가';delta.className='best-price';
+   }else delta.textContent='+'+(r.price-minimum).toLocaleString('ko-KR')+'원';
+  }
   tr.append(delta);
   const actions=element('td',undefined,'row-actions');
   if(!mock&&r.cart_item){
@@ -371,9 +383,17 @@ function render() {
   $('summary').textContent='포장 선택 전 · 포장 후보 '+packs+'곳'+(loading?' · 조회 중 '+loading+'곳':'')+' · 위에서 포장을 선택하면 8곳을 다시 조회합니다.';
   updateTiming(rows,loading);return;
  }
+ const priceSummary=canCompare?
+  ' · '+(loading?'현재 확인된 최저가 ':'최종 조회 최저가 ')+minimum.toLocaleString('ko-KR')+'원'+
+   ' · '+(displayed?'표시가 ':'같은 포장 확정가 ')+comparable.length+'곳 비교'+
+   (displayed?' · 부가세 포함 여부 미확인':knownBases[0]==='VAT_EXCLUDED'?' · 부가세 별도':'')+
+   (winners.some(r=>r.cart_item?.min_order>1||r.cart_item?.order_step>1)?' · 최저가 주문 단위 확인':''):
+  isDispense?' · 도매 포장가':differentTax?' · 부가세 기준이 달라 비교 제외':
+   request.kind!=='SALE'||loading?'':!pack?' · 포장 선택 전 최저가 순위 없음':
+    comparable.length===1?' · 비교 가능 1곳 · 최저가 순위 없음':' · 최저가 순위 없음';
  $('summary').textContent=(mock?'모의 검증 · ':'')+'주문 가능 '+available+'곳 · 품절 '+sold+'곳'+(empty?' · 검색 결과 없음 '+empty+'곳':'')+
   ' · 미확인 '+unknown+'곳'+(chosen?' · 별도 선택 후보 확인 '+chosen+'곳':'')+(loading?' · 조회 중 '+loading+'곳':'')+
-  (canCompare?' · 같은 포장 확정가 '+comparable.length+'곳 비교':isDispense?' · 도매 포장가':' · 가격 기준 확인 전 최저가 순위 없음');
+  priceSummary;
  updateTiming(rows,loading);
 }
 

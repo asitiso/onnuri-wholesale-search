@@ -23,3 +23,5 @@ td:nth-child(2).muted{color:#65786b}td:nth-child(2).sold-out{color:#99483c}td:nt
 #pack-choices button{padding:3px 9px;background:#eff7f1;color:#155b37}
 #pack-choices button:hover{background:#dceee2}
 .pack-offer.muted{font-size:11px;font-weight:400;color:#556b5b;white-space:normal}
+td.best-price{font-weight:700;color:#006241;white-space:nowrap}
+#difference-title,td:nth-child(4){white-space:nowrap;font-variant-numeric:tabular-nums}

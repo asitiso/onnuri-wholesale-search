@@ -202,6 +202,31 @@ test('선택한 후보는 미확인에서 빼고 별도 표기하며 원포장�
  assert.match(page.get('summary').textContent,/주문 가능 0곳 · 품절 0곳 · 미확인 7곳.*선택 후보 확인 1곳/);
  assert.ok(cells()[4].children.some(el=>el.className==='cart-entry'));
 });
+test('동일 판매 포장은 실시간 표시가로 차액을 계산하고 동가·세금 미확인·주문 단위를 표시한다',async()=>{
+ const page=hostedPage(new Map(),{id:'qa-rank',name:'가상검사정10정',type:'SALE',manufacturer:'가상제약'});
+ await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.8';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:Object.fromEntries(page.stations.map(s=>[s.id.toLowerCase(),'CHROME_CONNECTED']))});
+ const start=()=>{page.get('query').value='가상검사정10정';page.get('search-button').onclick();};
+ const send=(id,price,changes={})=>{
+  const request=page.searches.findLast(s=>s.supplier===id).request;
+  page.send('onnuri-result',{supplier:id,attempt:request.attempt,result:{
+   status:'AVAILABLE',match_grade:'EXACT',price,price_basis:'UNKNOWN',...changes}});
+ };
+ const summary=()=>page.get('summary').textContent;
+ const amount=name=>page.get('rows').children.find(r=>r.children[0].textContent===name).children[3].textContent;
+ start();send('BAEKJE',1430);send('BOKSAN',1230);
+ assert.match(summary(),/현재 확인된 최저가 1,230원/);assert.match(summary(),/부가세 포함 여부 미확인/);
+ assert.equal(amount('백제'),'+200원');assert.equal(amount('복산'),'최저가');
+ send('SAMWON',1230,{cart_item:{price:1230,min_order:3}});send('GEOPHARM',100,{status:'SOLD_OUT'});
+ send('GEOYOUNG',200,{selected_candidate:true});send('HMP',300,{status:'PRICE_ONLY'});
+ send('SEHWA',50,{match_grade:'REVIEW'});send('THESHOP',0);
+ assert.match(summary(),/최종 조회 최저가 1,230원 · 표시가 3곳 비교/);assert.match(summary(),/최저가 주문 단위 확인/);
+ for(const name of ['복산','삼원'])assert.equal(amount(name),'공동 최저가');
+ for(const name of ['지오영','세화','지오팜','HMP','더샵'])assert.equal(amount(name),'');
+ start();assert.equal(page.get('difference-title').hidden,true);assert.doesNotMatch(summary(),/1,230/);
+ send('BAEKJE',1430,{price_basis:'VAT_INCLUDED'});send('BOKSAN',1230,{price_basis:'VAT_EXCLUDED'});
+ assert.equal(page.get('difference-title').hidden,true);assert.match(summary(),/부가세 기준이 달라 비교 제외/);
+});
 test('상세를 열지 않은 HMP 다른 용량은 안내만 하고 1EA를 가격 비교 단위로 선택할 수 없다',async()=>{
  const products=[20,10].map(n=>({type:'SALE',id:'qa-fill'+n,name:'가상겔 '+n+'g',manufacturer:'가상제약(주)'}));
  const page=hostedPage(new Map(),products);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.8';
