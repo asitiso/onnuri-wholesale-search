@@ -140,6 +140,7 @@ test('미기재 포장은 이번 도매에서 확인된 선택지만 모아 새 
  page.send('onnuri-result',{supplier:'BAEKJE',attempt:first.attempt,result:Core.selectResult(first,'BAEKJE',{status:'OK',source_complete:true,rows})});
  const choices=page.get('pack-choices');
  assert.equal(choices.hidden,false);assert.deepEqual(choices.children.slice(1).map(c=>c.textContent),['5g','10g']);
+ assert.match(page.get('summary').textContent,/포장 선택 전.*포장 후보 1곳/);
  choices.children[2].onclick();
  assert.equal(choices.hidden,true);assert.equal(page.searches.length,16);
  for(const {request} of page.searches.slice(8)){
@@ -181,6 +182,25 @@ test('더샵 제형 단위 검색 실패는 목록을 한 번 다시 읽고 최�
  const extra=page.searches.at(-1).request,latest=start();
  reply(extra,'10그램');send(latest,{status:'LOGIN_REQUIRED'});await page.ready();
  assert.equal(cells()[1].textContent,'로그인 필요');assert.equal(page.searches.length,7);
+});
+test('선택한 후보는 미확인에서 빼고 별도 표기하며 원포장을 한 번만 표시한다',async()=>{
+ const page=hostedPage(new Map(),{type:'SALE',id:'qa-tube',name:'가상겔 10g',manufacturer:'가상제약'});
+ await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.7';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:{hmp:'CHROME_CONNECTED'}});
+ page.get('query').value='가상겔 10g';page.get('search-button').onclick();
+ const raw={name:'가상겔(가상추출물)(튜브) 10g',pack:'1EA',manufacturer:'가상제약',source_product_id:'123',seller:'시험',
+  orderable:true,cart_ready:true,price:1234,price_unit:'PACK',evidence:{fresh_list:true,source_consistent:true,detail_confirmed:true}};
+ const cells=()=>page.get('rows').children.find(e=>e.children[0].textContent==='HMP').children;
+ const reply=request=>page.send('onnuri-result',{supplier:'HMP',attempt:request.attempt,result:Core.selectResult(request,'HMP',{status:'OK',rows:[raw],source_complete:false})});
+ reply(page.searches[0].request);
+ assert.equal(cells()[2].children[0].textContent,'후보 · '+raw.name+' · 1EA · 1,234원');
+ cells()[4].children.find(b=>b.textContent==='이 상품 확인').onclick();
+ const request=page.searches.at(-1).request;
+ assert.equal(request.candidate_filter.source_id,'123');reply(request);
+ assert.match(cells()[1].textContent,/선택 후보 · 주문 가능/);
+ assert.equal(cells()[0].children.at(-1).textContent,raw.name+' · 1EA');
+ assert.match(page.get('summary').textContent,/주문 가능 0곳 · 품절 0곳 · 미확인 7곳.*선택 후보 확인 1곳/);
+ assert.ok(cells()[4].children.some(el=>el.className==='cart-entry'));
 });
 test('일반약은 같은 검색의 빈 응답에서만 1회 축약하고 이전 요청의 지연 응답은 폐기한다',async()=>{
  const product={type:'SALE',id:'qa-series',name:'가상상표6프로 10C',manufacturer:'가상제약'};

@@ -109,6 +109,21 @@ test('목록 밖 입력은 포장만 단서로 쓰고 입력하지 않은 제조
  assert.equal(r.status,'MATCH_REVIEW');assert.equal(r.preview[0].price,1234);assert.ok(!r.cart_item);
  for(const input of ['건강기능식품 6개월분','검사정 _(10mg/1정)','123456789','정체불명','시험정 200mg'])assert.equal(Otc.typed(input,meta),null);
 });
+test('포장이 없는 마스터 상품명과 정확히 일치할 때만 직접 입력한 용량을 적용한다',()=>{
+ const meta={client_id:'qa',attempt:'typed'};
+ const products=[product('가상겔'),product('가상겔 20g'),product('가상겔플러스')];
+ for(const name of ['가상겔 10g','가상겔(10그램)']){
+  const q=Otc.typed(name,meta,products);
+  assert.equal(q.context.manufacturer,'가상제약(주)');
+  assert.equal(q.context.pack.quantity,10);assert.equal(q.context.pack.unit,'g');
+  assert.equal(q.context.name,name);assert.equal(q.query_text,'가상겔');
+  assert.ok(!q.context.code);
+ }
+ for(const rows of [[product('가상겔 20g')],[product('가상겔플러스')],[product('가상겔 2%')],
+  [...products,product('가상겔',{manufacturer:'타사'})],[...products,product('가상겔 30g',{manufacturer:'타사'})]]){
+  assert.equal(Otc.typed('가상겔 10g',meta,rows).context.manufacturer,undefined);
+ }
+});
 test('공개 목록 전체를 판매·조제 구분과 ID를 유지하며 검색 요청으로 바꾼다',()=>{
  const catalog=require('../catalog/public.json').products;
  const meta={client_id:'qa',attempt:'test'};
@@ -192,6 +207,8 @@ test('성분 표기가 있는 낱개는 직접 확인한 동일 도매 후보만
  const q=req('가상겔10g'),raw=sale('가상겔(가상추출물)(튜브) 10g','1EA',{seller:'예시',source_product_id:'123'});
  const initial=assess(q.context.name,[raw],'HMP',false);
  assert.equal(initial.status,'MATCH_REVIEW');assert.equal(initial.preview[0].price,1234);assert.ok(!initial.cart_item);
+ assert.deepEqual(initial.preview[0].verify,{supplier:'HMP',source_id:'123',row_fingerprint:Core.rowFingerprint(raw)});
+ assert.equal(assess('가상겔',[raw],'HMP',false).preview[0].verify,null);
  const chosen={...q,candidate_filter:{supplier:'HMP',source_id:'123',row_fingerprint:Core.rowFingerprint(raw)}};
  const run=rows=>Otc.resolve(chosen,{...Core.selectResult(chosen,'HMP',{status:'OK',rows,source_complete:false}),mode:'LIVE',wholesale_id:'HMP'});
  const r=run([{...raw,price:1235}]);
@@ -199,5 +216,20 @@ test('성분 표기가 있는 낱개는 직접 확인한 동일 도매 후보만
  assert.equal(r.cart_item.pack,'1EA');assert.equal(r.cart_item.source_id,'123');
  for(const list of [[raw,raw],[{...raw,seller:'타사'}],[{...raw,pack:'2EA'}],[{...raw,name:'가상겔(가상추출물) 20g'}],[{...raw,evidence:{fresh_list:true}}]]){
   const out=run(list);assert.ok(!out.price&&!out.cart_item&&!out.candidate_offer);
+ }
+});
+test('정확한 제조사 뒤의 지점 표시와 복산 앞 기호는 허용하고 다른 법인과 묶음은 제외한다',()=>{
+ const q='가상겔 10g';
+ for(const [id,name,manufacturer] of [
+  ['BOKSAN','*가상겔','가상제약'],
+  ['GEOYOUNG','가상겔 10G 가상제약','가상제약(OTC)서울지점'],
+  ['SEHWA','가상겔(OTC)','가상제약(주) 부산지점']
+ ]){
+  const raw=sale(name,'10g',{manufacturer});
+  const r=assess(q,[raw],id);assert.equal(r.price,1234,id);
+  assert.equal(r.cart_item.manufacturer,manufacturer);assert.equal(r.cart_item.name,name);
+  for(const change of [{name:'가상겔플러스'},{manufacturer:'가상제약바이오(주) 부산지점'},{manufacturer:'가상제약서울지점'},{pack:'20g'},{pack:'10g*2EA'},{name:'2*가상겔'},{name:'가상겔*2'}]){
+   const other=assess(q,[{...raw,...change}],id);assert.ok(!other.price&&!other.cart_item,JSON.stringify(change));
+  }
  }
 });

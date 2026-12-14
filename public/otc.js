@@ -54,9 +54,17 @@
  }
  // A typed pack may be absent from the period's PMIT export. Use it to
  // find matching candidates without inventing a manufacturer or SKU.
- function typed(input,meta){
+ function typed(input,meta,products=[]){
   const p=prepare({name:input,type:'SALE'});
   if(!p.pack||!/[가-힣a-z]{2}/i.test(termFor(input))||termFor(input)===input)return null;
+  // A user-entered size can complete an unambiguous, unlabelled PMIT item.
+  // Retain every other qualifier and require agreement across branded packs.
+  const stripSize=s=>key(s).replace(tokens,'').replace(/\([*×x]?\)/g,'').replace(/[×*]$/,'');
+  const name=stripSize(input);
+  const family=products.filter(item=>item.type==='SALE'&&stripSize(item.name)===name);
+  const exact=family.filter(item=>!item.pack&&key(item.name)===name&&item.manufacturer);
+  if(exact.length===1&&family.every(item=>Core.saleMaker(item.manufacturer)===Core.saleMaker(exact[0].manufacturer)))
+   p.manufacturer=exact[0].manufacturer;
   return request(p,meta);
  }
  function fallback(r){
@@ -82,11 +90,19 @@
   return value;
  }
  function supplierName(c,manufacturer){
-  const original=text(c.list_name||c.raw_name).replace(/\s+행사$/,'').trim();
+  let original=text(c.list_name||c.raw_name).replace(/\s+행사$/,'').trim();
+  if(c.supplier==='BOKSAN')original=original.replace(/^\*\s*(?=[가-힣a-z])/,'');
   const tag=original.match(/\s+([^\s()]+)(?:\(otc\))?$/);
   const shown=Core.saleMaker(c.raw_manufacturer),expected=Core.saleMaker(manufacturer);
   let maker=!!expected&&shown===expected;
   const full=tag&&expected&&Core.saleMaker(tag[1])===expected;
+  // Accept a branch only after a complete legal or department boundary.
+  // A shared prefix or a city inside the company name is not sufficient.
+  if(!maker&&expected&&c.evidence?.detail_confirmed){
+   const branch=text(c.raw_manufacturer).trim().match(/^(.+?)(\(주\)|주식회사|\(otc\))\s*([가-힣]{2,5})지점$/);
+   if(branch&&Core.saleMaker(branch[1])===expected&&
+     (c.supplier==='SEHWA'&&branch[2]!=='(otc)'||c.supplier==='GEOYOUNG'&&full))maker=true;
+  }
   // A clipped company field by itself cannot establish the manufacturer.
   if(full&&c.supplier==='GEOPHARM'&&c.evidence?.detail_confirmed&&shown===expected+'(o'&&/\(otc\)$/.test(original))maker=true;
   return {maker,name:full&&maker?original.slice(0,tag.index):original};
@@ -240,7 +256,7 @@
     const shown=check(r,c);
     if(!shown||!['','성분 표기 확인','상품 표기 확인'].includes(shown.note))return row;
     return {...row,status:'CANDIDATE_CONFIRMED',review_reason:'',match_grade:'CANDIDATE',price:null,selected_candidate:true,
-     confirmed_candidate:{name:c.raw_name,pack:c.raw_pack,display_pack:shown.pack,manufacturer:c.raw_manufacturer},
+     confirmed_candidate:{name:c.raw_name,pack:c.raw_pack,manufacturer:c.raw_manufacturer},
      selected_source_id:c.source_id||null,seller:c.seller,cart_ready:true,cart_item:offer(c),cart_offers:[],
      candidate_offer:{status:'AVAILABLE',price:c.price}};
    }
@@ -284,8 +300,9 @@
    return row;
   }
   const shown=(matches.length?matches:related).filter(m=>trusted(m.c,id));
-  const preview=shown.map(({c,pack,note})=>({pack,name:/성분 표기|상품 표기|함량 확인/.test(note)?c.raw_name:'',price:priced(c)&&!(market&&c.explicit_sold_out)?c.price:null,
-   verify:shown.length===1&&/성분 표기|상품 표기/.test(note)&&!!offer(c)&&c.cart_ready&&c.row_fingerprint?
+  const preview=shown.map(({c,pack,note})=>({pack:/성분 표기|상품 표기|함량 확인/.test(note)&&!c.raw_spec?c.raw_pack:pack,
+   name:/성분 표기|상품 표기|함량 확인/.test(note)?c.raw_name:'',price:priced(c)&&!(market&&c.explicit_sold_out)?c.price:null,
+   verify:!!(r.package_filter||r.context.pack)&&shown.length===1&&/성분 표기|상품 표기/.test(note)&&!!offer(c)&&c.cart_ready&&c.row_fingerprint?
     {supplier:id,row_fingerprint:c.row_fingerprint,...(c.source_id?{source_id:c.source_id}:{})}:null,
    sold:c.explicit_sold_out&&c.orderable!==true,available:c.orderable===true&&!c.explicit_sold_out,manufacturer:c.raw_manufacturer}));
   const reason=matches.length?(!complete?'일부 결과':matches.length>1?'동일 포장 여러 후보':'상세 미확인'):related[0].note;
