@@ -358,3 +358,49 @@ test('큐액은 표기가 다른 도매만 짧게 검색하고 Q 뒤 번호와 �
  for(const changes of [{name:'시험소화Q브이'},{manufacturer:'타사'},{pack:'50ml*10EA'},{pack:'75ml*10EA+1'},{evidence:{fresh_list:true}}])
   assert.ok(!assess('시험소화큐액75ml',[{...row,...changes}],'SAMWON').preview?.length);
 });
+test('연도만 덧붙인 단병은 같은 검색의 정확한 두 도매와 상세가 있을 때만 가격을 비교한다',()=>{
+ const q=req('예시소화큐액75ml');
+ const plain=freshResult(q,'BAEKJE',[sale('예시소화큐액75ml','1EA')]);
+ const detail=freshResult(q,'GEOPHARM',[sale('예시소화큐액(신) 75ml 가상제약','75ml')]);
+ const dated=sale('예시소화큐액(2023)','75ml',{price:1450,cart_ready:false});
+ const b=freshResult(q,'BOKSAN',[dated]);
+ const run=(row=b,others=[plain,detail],eligible=()=>true,selected=true)=>Otc.resolve(Otc.liveContext(q,[...others,row],eligible,selected),row);
+ const ok=run();
+ assert.equal(ok.status,'AVAILABLE');assert.equal(ok.price,1450);assert.equal(ok.match_grade,'EXACT');
+ assert.equal(ok.cart_item.name,dated.name);assert.equal(ok.cart_item.pack,'75ml');
+ for(const others of [[plain],[detail,detail],[plain,{...detail,mode:'MOCK'}],[plain,{...detail,selected_candidate:true}],
+  [plain,freshResult(q,'SEHWA',[sale('예시소화큐액','75ml',{manufacturer:'타사'})])],
+  [plain,freshResult(q,'SEHWA',[sale('예시소화큐액','75ml*10EA')])],
+  [plain,freshResult(q,'SEHWA',[sale('예시소화큐액','75ml',{evidence:{...fresh,detail_confirmed:false}})])]]){
+  assert.equal(run(b,others).status,'MATCH_REVIEW');
+ }
+ assert.ok(!run(b,undefined,id=>id!=='GEOPHARM').price);
+ assert.ok(!run(b,undefined,undefined,false).price);
+ for(const bad of [{name:'예시소화큐액브이(2023)'},{name:'예시소화큐액(구)(2023)'},{pack:'75ml*10EA'},{manufacturer:'타사'},{pack:'100ml'},{evidence:{fresh_list:true}}]){
+  const result=run(freshResult(q,'BOKSAN',[{...dated,...bad}]));
+  assert.ok(!result.price&&!result.cart_item);
+ }
+ assert.ok(!run(freshResult(q,'BOKSAN',[dated,{...dated,name:'예시소화큐액(2024)'}])).price);
+ assert.ok(!run(freshResult(q,'BOKSAN',[dated],false)).price);
+});
+test('단병 검색에서 다른 판매 포장의 원문과 총액을 표시하고 낱병 용량은 추정하지 않는다',()=>{
+ const q=req('예시소화큐액75ml');
+ const a=freshResult(q,'BAEKJE',[sale('예시소화큐액75ml','1EA')]);
+ const b=freshResult(q,'GEOPHARM',[sale('예시소화큐액(신) 75ml 가상제약','75ml')]);
+ const run=(id,c,complete=true)=>{
+  const row=freshResult(q,id,[c],complete);
+  return Otc.resolve(Otc.liveContext(q,[a,b,row],()=>true,true),row);
+ };
+ for(const [id,item,missing] of [['SAMWON',sale('예시소화Q50','75ml*10EA'),false],['SEHWA',sale('예시소화-큐(뉴)(OTC)','10EA'),true]]){
+  const r=run(id,item);
+  assert.equal(r.different_pack,true);
+  assert.equal(r.alternatives[0].name,item.name);assert.equal(r.alternatives[0].pack,item.pack);
+  assert.equal(r.alternatives[0].price,item.price);assert.equal(r.alternatives[0].available,true);
+  assert.equal(r.alternatives[0].missing_fill,missing);assert.ok(!r.cart_item&&!r.price);
+  assert.ok(!run(id,item,false).different_pack);
+  for(const bad of [{name:'예시소화-큐브이(뉴)(OTC)'},{manufacturer:'다른회사'},{pack:'1EA'},{pack:'75ml*10EA+1'},{pack:'50ml*10EA'},{evidence:{fresh_list:true}}]){
+   const broken=run(id,{...item,...bad});
+   assert.ok(!broken.different_pack&&!broken.price&&!broken.cart_item);
+  }
+ }
+});

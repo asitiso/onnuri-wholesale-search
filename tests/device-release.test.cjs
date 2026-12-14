@@ -835,3 +835,53 @@ test('지오팜은 선택 단위가 없을 때 신포장 묶음의 상세만 보
  assert.match(cell(),/10정×10개.*34,567원/);assert.equal(page.searches.length,6);
  assert.match(page.get('summary').textContent,/주문 가능 0곳.*다른 포장 1곳/);
 });
+test('지오영과 지오팜의 대조된 재고 0은 별도 집계하며 판매 가능·명시 품절·최저가와 분리한다',async()=>{
+ const page=hostedPage(new Map(),[{id:'test-zero',type:'SALE',name:'가상소화10정',manufacturer:'가상제약'}]);
+ await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.9';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:Object.fromEntries(page.stations.map(s=>[s.id.toLowerCase(),'CHROME_CONNECTED']))});
+ const start=()=>{page.get('query').value='가상소화10정';page.get('search-button').onclick();};
+ const evidence={fresh_list:true,detail_confirmed:true,source_consistent:true};
+ const send=(id,change={},full=true)=>{
+  const request=page.searches.findLast(s=>s.supplier===id).request;
+  const raw={name:'가상소화정',manufacturer:'가상제약',pack:'10T',stock_signal:'ZERO',orderable:null,price:1150,price_unit:'PACK',evidence,...change};
+  page.send('onnuri-result',{supplier:id,attempt:request.attempt,result:Core.selectResult(request,id,{status:'OK',rows:[raw],source_complete:full,has_more:!full})});
+ };
+ const cell=name=>page.get('rows').children.find(r=>r.children[0].textContent===name).children;
+ start();send('GEOYOUNG');send('GEOPHARM');send('BAEKJE',{price:1500,orderable:true});send('SEHWA',{price:1520,orderable:true});
+ assert.match(page.get('summary').textContent,/주문 가능 2곳 · 품절 0곳 · 재고 없음 2곳 · 미확인 0곳.*1,500원/);
+ for(const name of ['지오영','지오팜']){
+  const cells=cell(name);assert.equal(cells[1].textContent,'현재 재고 없음');
+  assert.equal(cells[2].textContent,'1,150원');assert.equal(cells[3].textContent,'');
+  assert.ok(!cells[4].children.some(c=>c.className==='cart-entry'));
+ }
+ start();send('GEOYOUNG',{stock_signal:undefined});send('GEOPHARM',{evidence:{...evidence,detail_confirmed:false}});
+ assert.doesNotMatch(page.get('summary').textContent,/재고 없음/);
+ assert.match(page.get('summary').textContent,/미확인 2곳/);
+ start();send('GEOYOUNG',{explicit_sold_out:true});send('GEOPHARM',{orderable:true});
+ assert.match(page.get('summary').textContent,/주문 가능 1곳 · 품절 1곳 · 미확인 0곳/);
+});
+test('단병 가격과 다른 포장을 분리하고 재검색 중에는 전 회차의 상품 확인 근거를 쓰지 않는다',async()=>{
+ const page=hostedPage(new Map(),[{id:'test-drink',type:'SALE',name:'예시소화큐액75ml',manufacturer:'가상제약'}]);
+ await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.9';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:Object.fromEntries(page.stations.map(s=>[s.id.toLowerCase(),'CHROME_CONNECTED']))});
+ const start=()=>{page.get('query').value='예시소화큐액75ml';page.get('search-button').onclick();};
+ const send=(id,name,pack,price)=>{
+  const request=page.searches.findLast(s=>s.supplier===id).request;
+  const raw={name,pack,price,manufacturer:'가상제약',price_unit:'PACK',orderable:true,evidence:{fresh_list:true,source_consistent:true,detail_confirmed:true}};
+  page.send('onnuri-result',{supplier:id,attempt:request.attempt,result:Core.selectResult(request,id,{status:'OK',source_complete:true,rows:[raw]})});
+ };
+ const cell=name=>page.get('rows').children.find(r=>r.children[0].textContent===name).children;
+ const first=()=>send('BOKSAN','예시소화큐액(2023)','75ml',1245);
+ start();first();assert.notEqual(cell('복산')[1].textContent,'주문 가능');
+ send('SEHWA','예시소화-큐(뉴)(OTC)','10EA',11340);
+ send('SAMWON','예시소화Q50','75ml*10EA',11560);
+ send('BAEKJE','예시소화큐액75ml','1EA',1340);
+ send('GEOPHARM','예시소화큐액(신) 75ml 가상제약','75ml',1345);
+ assert.match(page.get('summary').textContent,/주문 가능 3곳 · 품절 0곳 · 다른 포장 2곳 · 미확인 0곳.*1,245원/);
+ assert.equal(cell('복산')[3].textContent,'최저가');assert.equal(cell('백제')[3].textContent,'+95원');
+ assert.match(cell('세화')[1].textContent,/용량 미표기/);
+ assert.match(cell('세화')[2].children[0].textContent,/10EA.*11,340원/);
+ assert.match(cell('삼원')[2].children[0].textContent,/75ml\*10EA.*11,560원/);
+ assert.equal(cell('삼원')[3].textContent,'');assert.equal(cell('세화')[3].textContent,'');
+ start();first();assert.notEqual(cell('복산')[1].textContent,'주문 가능');
+});

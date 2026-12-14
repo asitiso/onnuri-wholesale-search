@@ -209,9 +209,12 @@ function candidateBox(r){const box=element('div',undefined,'supplier-candidates'
   row.append(element('strong',c.raw_name),element('span',metadata.join(' · '),'candidate-meta'));
   const unit=c.price_unit==='PACK'?' / '+(c.raw_pack||'포장'):c.price_unit==='MINIMUM'?' / 최소단위':' · 가격단위 확인 필요';
   const price=Number.isFinite(c.price)?(soldListing?'품절 표시가 ':'')+c.price.toLocaleString('ko-KR')+'원'+unit:'상세 가격 미확인';
-  const available=c.explicit_sold_out?'품절':c.orderable===true?'주문 가능':c.stock_signal==='ZERO'?'현재 재고 없음 · 주문 미확인':'미확인';
+  const available=c.explicit_sold_out?'품절':c.orderable===true?'주문 가능':c.stock_signal==='ZERO'?
+   (r.zero_stock&&c.evidence?.detail_confirmed?'현재 재고 없음':'현재 재고 없음 · 주문 미확인'):'미확인';
   row.append(element('span',available+(c.cart_ready&&!c.explicit_sold_out?' · 담기 가능':'')),element('span',price,'candidate-price'));
-  if(soldListing){list.append(row);continue;}
+  if(soldListing||r.different_pack&&r.alternatives.some(a=>a.name===c.raw_name&&a.pack===c.raw_pack)){
+   list.append(row);continue;
+  }
   const dispensing=state.request.kind==='DISPENSE';
   const discoveredCode=state.request.kind!=='SALE'&&!/^\d{9}$/.test(state.request.context?.code||state.request.query_text)&&c.evidence?.fresh_list&&c.evidence.source_consistent&&/^\d{9}$/.test(c.code_fields?.insurance_code)?c.code_fields.insurance_code:null;
   if(discoveredCode){
@@ -275,7 +278,12 @@ function displayOffer(r,liveRequest){
     (!r.confirmed_pack||r.confirmed_pack===c.raw_pack||r.confirmed_pack.endsWith(' · '+c.raw_pack))&&(!r.seller||c.seller===r.seller));
   if(rows.length===1&&rows[0].stock_signal==='ZERO'&&rows[0].supplier===r.wholesale_id&&rows[0].evidence?.fresh_list&&
      rows[0].evidence.source_consistent&&!rows[0].explicit_sold_out&&rows[0].orderable!==true)
-    return {...r,review_reason:'현재 재고 없음 · 주문 미확인',cart_ready:false,cart_item:null,cart_offers:[]};
+   {
+    const verified=liveRequest.kind==='SALE'&&!original?.candidate_filter&&!r.selected_candidate&&r.match_grade==='EXACT'&&
+     ['GEOYOUNG','GEOPHARM'].includes(r.wholesale_id)&&rows[0].evidence.detail_confirmed&&r.source_complete===true&&!r.has_more;
+    return {...r,zero_stock:!!verified,review_reason:verified?'현재 재고 없음':'현재 재고 없음 · 주문 미확인',
+     cart_ready:false,cart_item:null,cart_offers:[]};
+   }
  }
  if(state.request.kind==='SALE'&&r.wholesale_id==='THESHOP'&&r.status==='SOLD_OUT'){
   // TheShop can publish its sold-out offers in several batches. A partial
@@ -352,7 +360,7 @@ function render() {
    for(const a of r.alternatives.slice(0,3)){
     const price=a.price?a.price.toLocaleString('ko-KR')+'원':r.readingBundle===a.pack?'묶음가 조회 중':'가격 미확인';
     const stock=a.sold?'품절 · ':a.available?'주문 가능 · ':a.price?'주문 미확인 · ':'';
-    cell.append(element('span',a.pack+' · '+stock+price,'pack-offer muted'));
+    cell.append(element('span',(a.name?a.name+' · ':'')+a.pack+' · '+stock+price,'pack-offer muted'));
    }
    tr.append(cell);
   }else if(!isDispense&&r.preview?.length){
@@ -449,7 +457,8 @@ function render() {
  $('supplier-table').hidden=false;
  const chosen=rows.filter(r=>r.candidate_offer).length;
  const different=rows.filter(r=>r.different_pack).length;
- const unknown=rows.length-available-sold-empty-loading-chosen-different;
+ const zero=rows.filter(r=>r.zero_stock).length;
+ const unknown=rows.length-available-sold-empty-loading-chosen-different-zero;
  const packs=rows.filter(r=>r.pack_choices?.length).length;
  if(!mock&&packs&&!request.context?.pack&&!request.package_filter&&!chosen&&!available&&!sold){
   $('summary').textContent='포장 선택 전 · 포장 후보 '+packs+'곳'+(loading?' · 조회 중 '+loading+'곳':'')+' · 위에서 포장을 선택하면 8곳을 다시 조회합니다.';
@@ -463,7 +472,8 @@ function render() {
   isDispense?' · 도매 포장가':differentTax?' · 부가세 기준이 달라 비교 제외':
    request.kind!=='SALE'||loading?'':!pack?' · 포장 선택 전 최저가 순위 없음':
     comparable.length===1?' · 비교 가능 1곳 · 최저가 순위 없음':' · 최저가 순위 없음';
- $('summary').textContent=(mock?'모의 검증 · ':'')+'주문 가능 '+available+'곳 · 품절 '+sold+'곳'+(empty?' · 검색 결과 없음 '+empty+'곳':'')+
+ $('summary').textContent=(mock?'모의 검증 · ':'')+'주문 가능 '+available+'곳 · 품절 '+sold+'곳'+
+  (zero?' · 재고 없음 '+zero+'곳':'')+(empty?' · 검색 결과 없음 '+empty+'곳':'')+
   (different?' · 다른 포장 '+different+'곳':'')+' · 미확인 '+unknown+'곳'+(chosen?' · 별도 선택 후보 확인 '+chosen+'곳':'')+(loading?' · 조회 중 '+loading+'곳':'')+
   (request.kind==='SALE'&&!request.context?.manufacturer&&liveRequest.context?.manufacturer?' · 도매 확인 제조사 '+liveRequest.context.manufacturer:'')+priceSummary;
  updateTiming(rows,loading);

@@ -272,6 +272,40 @@
   if(r?.kind!=='SALE'||r.candidate_filter||r.package_filter||r.context?.pack?.unit!=='ml')return '';
   return r.query_text.match(/^([가-힣]{3,})큐액$/)?.[1]||'';
  }
+ // A dated retail label or a differently named case needs a verified
+ // single bottle from two other suppliers in this search, including a detail.
+ function liquidContext(r,rows,eligible){
+  const ctx=r.context,wanted=ctx.pack;
+  if(!ctx.manufacturer||wanted.content||wanted.unit!=='ml'||!ctx.name||
+     key(ctx.name)!==key(r.query_text)+unitKey(wanted)||strengths(ctx.name)||ctx.strength)return r;
+  const suppliers=new Set();
+  let detail=false;
+  for(const {id,c} of observations(rows,eligible)){
+   if(['BOKSAN','SAMWON','SEHWA'].includes(id)||!trusted(c,id)||check(r,c)?.note!=='')continue;
+   if(c.list_name&&check(r,{...c,list_name:''})?.note!=='')continue;
+   suppliers.add(id);
+   if(c.evidence.detail_confirmed)detail=true;
+  }
+  return suppliers.size>=2&&detail?{...r,singleBottleConfirmed:true}:r;
+ }
+ function liquidCase(r,row,wanted){
+  if(!r.singleBottleConfirmed||!liquidStem(r)||row.candidates.length!==1)return null;
+  const id=row.wholesale_id,c=row.candidates[0];
+  if(!['SAMWON','SEHWA'].includes(id)||!trusted(c,id)||!priced(c)||
+     Core.saleMaker(c.raw_manufacturer)!==Core.saleMaker(r.context.manufacturer))return null;
+  const stem=liquidStem(r),name=key(c.raw_name),pack=key(c.raw_pack);
+  const label=name.slice(stem.length);
+  if(!name.startsWith(stem)||!(/^-?(?:큐|q)(?:액)?(?:\(뉴\))?(?:\(otc\))?$/.test(label)||
+     id==='SAMWON'&&/^q\d{1,3}$/.test(label)))return null;
+  const group=pack.match(/^(?:(\d+(?:\.\d+)?)ml[*×x])?([1-9]\d{0,3})(?:개|병)$/);
+  if(!group||Number(group[2])<2||group[1]&&Number(group[1])!==wanted.quantity)return null;
+  // A count without a bottle size is not proof of the requested volume.
+  if(!group[1]&&id!=='SEHWA')return null;
+  const reason=group[1]?'다른 포장 · 묶음':group[2]+'개 묶음 · 낱병 용량 미표기';
+  const item={name:c.raw_name,pack:c.raw_pack,price:c.price,missing_fill:!group[1],
+   available:c.orderable===true&&!c.explicit_sold_out,sold:c.explicit_sold_out===true&&!c.orderable};
+  return {...review(row,reason),different_pack:true,alternatives:[item]};
+ }
  function liquidPreview(r,row,wanted){
   const stem=liquidStem(r),id=row.wholesale_id;
   if(!stem||!r.context.manufacturer||!['SAMWON','SEHWA'].includes(id))return null;
@@ -308,7 +342,9 @@
  }
  function liveContext(r,rows,eligible=()=>true,selected=false){
   const ctx=r.context;
-  if(!selected||r.kind!=='SALE'||!ctx?.name||r.package_filter||r.candidate_filter||!countUnit(ctx.pack?.unit)||ctx.pack.content)return r;
+  if(!selected||r.kind!=='SALE'||!ctx?.name||r.package_filter||r.candidate_filter)return r;
+  if(ctx.pack?.unit==='ml')return liquidContext(r,rows,eligible);
+  if(!countUnit(ctx.pack?.unit)||ctx.pack.content)return r;
   const tail=key(ctx.name).match(ingredientTail);
   if(ctx.manufacturer&&!tail)return r;
   const sources=new Set(),makers=new Set(),doses=new Set();
@@ -466,10 +502,17 @@
   if(row.status!=='MATCH_REVIEW')return row;
   const id=row.wholesale_id,market=['HMP','THESHOP'].includes(id);
   const related=row.candidates.filter(c=>c.supplier===id&&c.evidence?.fresh_list).map(c=>check(r,c)).filter(Boolean);
-  const matches=related.filter(m=>!m.note);
-  const valid=matches.filter(m=>trusted(m.c,id));
+  // Do not infer a negative result from a partial list.
   const complete=row.source_complete===true&&!row.has_more&&
    (!Number.isInteger(row.total_count)||row.total_count===row.candidates.length);
+  if(id==='BOKSAN'&&r.singleBottleConfirmed&&complete&&row.candidates.length===1&&related.length===1){
+   const m=related[0],c=m.c;
+   if(m.note==='상품 표기 확인'&&trusted(c,id)&&key(c.raw_pack)===unitKey(r.context.pack)&&
+      key(c.raw_name).replace(/\(20\d{2}\)$/,'')===key(r.query_text)&&Core.saleMaker(c.raw_manufacturer)===Core.saleMaker(r.context.manufacturer))
+    m.note='';
+  }
+  const matches=related.filter(m=>!m.note);
+  const valid=matches.filter(m=>trusted(m.c,id));
   const ordered=valid.filter(({c})=>c.orderable===true&&!c.explicit_sold_out);
   const sameItem=new Set(valid.map(({c})=>[c.raw_name,c.raw_pack,c.raw_manufacturer].join('|'))).size===1;
   const unique=valid.length===1||market&&sameItem&&ordered.length>0;
@@ -493,7 +536,7 @@
   if(!related.length){
    const wanted=r.package_filter||r.context.pack;
    if(wanted&&row.candidates.every(c=>c.supplier===id)){
-    const liquid=liquidPreview(r,row,wanted);
+    const liquid=(complete&&liquidCase(r,row,wanted))||liquidPreview(r,row,wanted);
     if(liquid)return liquid;
     const other=row.candidates.map(c=>listedFill(r,c));
     if(other.every(Boolean)){
