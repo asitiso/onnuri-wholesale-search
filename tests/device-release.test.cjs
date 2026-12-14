@@ -102,9 +102,9 @@ function hostedPage(session,fixtureProduct){
  get('mode').value='live';
  class DetailEvent extends Event{constructor(name,options){super(name);this.detail=options.detail;}}
  const send=(type,data)=>document.dispatchEvent(new DetailEvent(type,{detail:JSON.stringify(data)}));
- const context=vm.createContext({location:{origin},document,Event,CustomEvent:DetailEvent,crypto,ProductCore:Core,
+ const context=vm.createContext({location:{origin},document,Event,CustomEvent:DetailEvent,crypto,ProductCore:Core,Otc:require('../public/otc.js'),
   sessionStorage:{getItem:k=>session.get(k)||null,setItem:(k,v)=>session.set(k,v),removeItem:k=>session.delete(k)},
-  localStorage:{getItem:()=>null,setItem(){}},Engine:{search:(_rows,term)=>term?[{product}]:[]},
+  localStorage:{getItem:()=>null,setItem(){}},Engine:{search:(rows,term)=>term?[{product:rows[0]}]:[]},
   fetch:async url=>({json:async()=>url.includes('catalog')?{products:[product]}:stations}),
   setTimeout(){return 1;},clearTimeout(){}});
  const searches=[];
@@ -112,6 +112,48 @@ function hostedPage(session,fixtureProduct){
  vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8'),context);
  return {get,document,send,stations,product,searches,ready:()=>new Promise(resolve=>setImmediate(resolve))};
 }
+test('일반약은 같은 검색의 빈 응답에서만 1회 축약하고 이전 요청의 지연 응답은 폐기한다',async()=>{
+ const product={type:'SALE',id:'qa-series',name:'가상상표6프로 10C',manufacturer:'가상제약'};
+ const page=hostedPage(new Map(),product);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.6';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:{boksan:'CHROME_CONNECTED'}});
+ const start=()=>{page.get('query').value=product.name;page.get('search-button').onclick();return page.searches.at(-1).request;};
+ const reply=(r,result)=>page.send('onnuri-result',{supplier:'BOKSAN',attempt:r.attempt,result});
+ const first=start();
+ assert.equal(first.query_text,'가상상표6프로');assert.equal(first.context.pack.unit,'캡슐');
+ reply(first,{status:'NO_RESULT',source_complete:true,candidates:[]});
+ const extra=page.searches.at(-1).request;
+ assert.equal(extra.query_text,'가상상표');assert.deepEqual(extra.context,first.context);
+ const latest=start();
+ reply(extra,{status:'AVAILABLE',price:999,match_grade:'EXACT'});
+ reply(latest,{status:'LOGIN_REQUIRED'});
+ await page.ready();
+ const get=()=>page.get('rows').children.find(row=>row.children[0].textContent==='복산').children;
+ assert.equal(get()[1].textContent,'로그인 필요');assert.equal(get()[2].textContent,'—');
+ assert.equal(page.searches.length,3);
+ const next=start();reply(next,{status:'NO_RESULT',source_complete:true,candidates:[]});
+ reply(page.searches.at(-1).request,{status:'NO_RESULT',source_complete:true,candidates:[]});
+ await page.ready();
+ assert.equal(page.searches.length,5);assert.equal(get()[1].textContent,'검색 결과 없음');
+});
+test('일반약은 원문 대조 후 확정과 후보 표시가·수량·요약을 구별한다',async()=>{
+ const product={type:'SALE',id:'qa-tube',name:'가상연고10그람',manufacturer:'시험제약'};
+ const page=hostedPage(new Map(),product);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.6';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:{baekje:'CHROME_CONNECTED',boksan:'CHROME_CONNECTED'}});
+ page.get('query').value=product.name;page.get('search-button').onclick();
+ for(const {supplier,request} of page.searches){
+  const sold=supplier==='BAEKJE';
+  const raw={name:'가상연고10G',manufacturer:'시험제약',pack:'1EA',explicit_sold_out:sold,orderable:!sold,cart_ready:!sold,
+   price:sold?123:456,price_unit:'PACK',evidence:{fresh_list:true,source_consistent:true}};
+  const result=Core.selectResult(request,supplier,{status:'OK',source_complete:!sold,rows:[raw]});
+  page.send('onnuri-result',{supplier,attempt:request.attempt,result});
+ }
+ const cells=name=>page.get('rows').children.find(row=>row.children[0].textContent===name).children;
+ assert.match(cells('백제')[1].textContent,/후보 품절.*일부/);
+ assert.match(cells('백제')[2].children[0].textContent,/후보.*10g.*1EA.*123원/);
+ assert.ok(!cells('백제')[4].children.some(el=>el.className==='cart-entry'));
+ assert.equal(cells('복산')[1].textContent,'주문 가능');assert.equal(cells('복산')[2].textContent,'456원');
+ assert.match(page.get('summary').textContent,/주문 가능 1곳 · 품절 0곳/);
+});
 test('공개판은 설치 중 선택한 포장을 복원하고 허용된 도매만 한 번씩 실조회한다',async()=>{
  const session=new Map(),first=hostedPage(session);await first.ready();
  first.get('query').value='확인용';first.get('query').oninput();first.get('candidates').children[0].onclick();

@@ -47,7 +47,7 @@ function connectionLink(){
  };
  return link;
 }
-function meta(p){return p.type==='SALE'?`판매약 · ${p.pack?p.pack.quantity+p.pack.unit:'포장 확인 필요'}`:`조제약 · ${/^\d{9}$/.test(p.code||'')?p.code:'보험코드 미등록'}`;}
+function meta(p){return p.type==='SALE'?`판매약 · ${p.pack?packLabel(p.pack):'포장 선택 필요'}`:`조제약 · ${/^\d{9}$/.test(p.code||'')?p.code:'보험코드 미등록'}`;}
 function showRecent(){const box=$('recent-items');box.replaceChildren();for(const id of recent){const p=state.products.find(p=>p.id===id);if(!p)continue;const b=element('button',p.name);b.onclick=()=>select(p);box.append(b);}}
 function suggestions(){const box=$('candidates');box.replaceChildren();const r=Engine.search(state.products,$('query').value);if($('query').value&&!r.length)box.append(element('p','목록에 없는 약도 검색 버튼 또는 Enter로 8개 도매에서 찾을 수 있습니다.','muted'));for(const item of r){const b=element('button',item.product.name,'candidate');b.append(element('span',(item.suggestion?'오타 후보 · ':'')+meta(item.product),'meta'));b.onclick=()=>select(item.product);box.append(b);}}
 function packLabel(pack){return (pack.content?pack.content+' × ':'')+pack.quantity+pack.unit;}
@@ -67,20 +67,25 @@ function closeStreams(){
  state.streams=[];
  liveTiming=$('mode').value==='live'?{start:monotonicNow(),first:null,last:null}:null;
 }
-function select(p){state.selected=p;const request=Core.fromProduct(p,{client_id:state.client,attempt:crypto.randomUUID()});recent=[p.id,...recent.filter(id=>id!==p.id)].slice(0,20);try{localStorage.setItem('wholesale-recent',JSON.stringify(recent));}catch{}showRecent();begin(request);notice();}
+function select(p){state.selected=p;const request=(globalThis.Otc?.request||Core.fromProduct)(p,{client_id:state.client,attempt:crypto.randomUUID()});recent=[p.id,...recent.filter(id=>id!==p.id)].slice(0,20);try{localStorage.setItem('wholesale-recent',JSON.stringify(recent));}catch{}showRecent();begin(request);notice();}
 function searchInput(){
  const query=$('query').value.trim();if(!query)return;
  try{
   const matches=Engine.search(state.products,query);
-  const product=matches.length===1&&!matches[0].suggestion?matches[0].product:null;
-  if(product?.type==='DISPENSE'||product?.type==='SALE'&&product.pack?.quantity){select(product);return;}
+  const exact=matches.filter(m=>m.rank===1&&!m.suggestion);
+  const product=matches.length===1&&!matches[0].suggestion?matches[0].product:exact.length===1&&exact[0].product.type==='SALE'?exact[0].product:null;
+  if(product?.type==='DISPENSE'||product?.type==='SALE'){select(product);return;}
   if(matches.length>1&&matches.every(m=>m.product.type==='DISPENSE')&&!matches.some(m=>m.suggestion)){
    suggestions();$('notice').textContent='여러 조제약이 검색됐습니다. 목록에서 함량과 약품코드를 선택하세요.';return;
   }
-  state.selected=null;begin(Core.normalizeRequest({query_text:query,client_id:state.client,attempt:crypto.randomUUID()}));
+  const meta={client_id:state.client,attempt:crypto.randomUUID()};
+  const typed=query.length<=120?globalThis.Otc?.typed(query,meta):null;
+  state.selected=null;begin(typed||Core.normalizeRequest({query_text:query,...meta}));
  }catch{$('notice').textContent='검색어는 1~120자로 입력해 주세요.';}
 }
-function begin(request){closeStreams();state.epoch++;state.request=request;state.results=new Map(state.suppliers.map(s=>[s.id,{wholesale_id:s.id,name:s.name,status:'LOADING',price:null}]));state.shown.clear();state.expanded.clear();$('site-feedback').hidden=true;for(const s of state.suppliers)state.attempts.set(s.id,request.attempt);$('selection').hidden=false;$('title').textContent=state.selected?.name||request.query_text;$('identity').textContent=state.selected?meta(state.selected):request.kind==='DISPENSE'?'조제약 · 보험코드 검색':'자유 검색 · 도매 원문 상품과 포장을 확인해 주세요.';if(request.package_filter)$('identity').textContent+=' · 선택 포장 '+packLabel(request.package_filter);$('price-title').textContent=request.kind==='DISPENSE'?'도매 포장 · 가격':'확정 포장 가격';$('difference-title').hidden=true;$('candidates').replaceChildren();render();connect(request);}
+function begin(request){closeStreams();state.epoch++;state.request=request;state.results=new Map(state.suppliers.map(s=>[s.id,{wholesale_id:s.id,name:s.name,status:'LOADING',price:null}]));state.shown.clear();state.expanded.clear();$('site-feedback').hidden=true;for(const s of state.suppliers)state.attempts.set(s.id,request.attempt);$('selection').hidden=false;$('title').textContent=state.selected?.name||request.context?.name||request.query_text;
+ $('identity').textContent=state.selected?meta(state.selected):request.kind==='DISPENSE'?'조제약 · 보험코드 검색':
+  request.kind==='SALE'&&request.context?.pack?'입력한 포장 · '+packLabel(request.context.pack)+' · 제조사 확인 필요':'자유 검색 · 도매 원문 상품과 포장을 확인해 주세요.';if(request.package_filter)$('identity').textContent+=' · 선택 포장 '+packLabel(request.package_filter);$('price-title').textContent=request.kind==='DISPENSE'?'도매 포장 · 가격':'포장 가격';$('difference-title').hidden=true;$('candidates').replaceChildren();render();connect(request);}
 function retry(supplier,filter){liveTiming=null;const request=Core.normalizeRequest({...state.request,attempt:crypto.randomUUID(),...(filter?{candidate_filter:filter}:{candidate_filter:undefined})});state.attempts.set(supplier,request.attempt);const old=state.results.get(supplier);state.results.set(supplier,{wholesale_id:supplier,name:old.name,status:'LOADING',price:null});state.shown.delete(supplier);render();connect(request,supplier);}
 function connect(request,supplier){
  for(const s of state.suppliers)if(!supplier||s.id===supplier)state.requests.set(s.id,request);
@@ -101,7 +106,7 @@ function connect(request,supplier){
  }
  const epoch=state.epoch;const url='/api/stream?request='+encodeURIComponent(JSON.stringify(request))+'&mode='+$('mode').value+(supplier?'&supplier='+encodeURIComponent(supplier):'');const stream=new EventSource(url);state.streams.push(stream);if($('mode').value==='live')stream.addEventListener('start',()=>{if(epoch===state.epoch&&typeof document.dispatchEvent==='function')document.dispatchEvent(new Event('central-search-start'));});stream.addEventListener('result',event=>{if(epoch!==state.epoch)return;const r=JSON.parse(event.data);if(state.attempts.get(r.wholesale_id)!==r.attempt)return;state.results.set(r.wholesale_id,r);render();});stream.addEventListener('done',()=>stream.close());stream.onerror=()=>{stream.close();if(epoch!==state.epoch)return;for(const [id,r] of state.results)if(r.status==='LOADING'&&(!supplier||id===supplier)&&state.attempts.get(id)===request.attempt)state.results.set(id,{...r,status:'FETCH_FAILED'});render();};
 }
-function candidateBox(r){const box=element('details',undefined,'supplier-candidates');box.open=state.expanded.has(r.wholesale_id);box.ontoggle=()=>{if(box.isConnected){if(box.open)state.expanded.add(r.wholesale_id);else state.expanded.delete(r.wholesale_id);}};const count=r.candidates.length,summary=element('summary',`${count}개 후보${Number.isInteger(r.total_count)?' / 전체 '+r.total_count+'개':''}${r.has_more||r.source_complete===false?' · 일부 결과 · 검색어/포장으로 좁혀 주세요':''}`);box.append(summary);const list=element('div');const shown=state.shown.get(r.wholesale_id)||20;
+function candidateBox(r){const box=element('details',undefined,'supplier-candidates');box.open=state.expanded.has(r.wholesale_id);box.ontoggle=()=>{if(box.isConnected){if(box.open)state.expanded.add(r.wholesale_id);else state.expanded.delete(r.wholesale_id);}};const count=r.candidates.length,showTotal=Number.isInteger(r.total_count)&&(r.total_count>count||r.source_complete&&!r.has_more),summary=element('summary',`${count}개 후보${showTotal?' / 전체 '+r.total_count+'개':''}${r.has_more||r.source_complete===false?' · 일부 결과 · 검색어/포장으로 좁혀 주세요':''}`);box.append(summary);const list=element('div');const shown=state.shown.get(r.wholesale_id)||20;
  for(const c of r.candidates.slice(0,shown)){
   const row=element('div',undefined,'supplier-candidate');
   const shopSale=state.request.kind==='SALE'&&r.wholesale_id==='THESHOP';
@@ -169,6 +174,7 @@ function siteAction(supplier, result) {
  return link;
 }
 function displayOffer(r){
+ if(globalThis.Otc)r=Otc.resolve(state.requests.get(r.wholesale_id)||state.request,r);
  if(state.request.kind==='SALE'&&r.wholesale_id==='THESHOP'&&r.status==='SOLD_OUT'){
   // TheShop can publish its sold-out offers in several batches. A partial
   // list cannot establish a representative seller or a buyable price.
@@ -209,6 +215,7 @@ function render() {
      (r.status==='TIMEOUT'&&r.search_stage==='OFFER'||r.status==='FETCH_FAILED'))status+=' · 확장 0.9.6에서 판매 포장 재조회';
   if(r.status==='MATCH_REVIEW')status='미확인 · 상품 선택';
   if(r.review_reason)status=r.review_reason;
+  if(r.wholesale_id==='SEHWA'&&r.status==='LOGIN_REQUIRED')status='로그인 또는 세화 의약품 주문 화면 열기';
   if(r.candidate_offer)status='선택 후보 · '+(r.candidate_offer.status==='AVAILABLE'?'주문 가능':r.candidate_offer.status==='SOLD_OUT'?'품절':'가격 확인');
   if(r.availability_basis==='EMPTY_SEARCH_RULE')status='검색 결과 없음 · 주문 여부 미확인';
   tr.append(name,element('td',(mock?'모의 · ':'')+status,r.status==='AVAILABLE'?'available':r.status==='SOLD_OUT'&&r.availability_basis!=='EMPTY_SEARCH_RULE'?'sold-out':'muted'));
@@ -220,6 +227,16 @@ function render() {
     const status=offer.status==='SOLD_OUT'?' · 품절':offer.status==='UNVERIFIED'?' · 주문 미확인':'';
     cell.append(element('span',(mock?'모의 ':'')+offer.pack+' · '+amount+status,'pack-offer'));
    }
+   tr.append(cell);
+  }else if(!isDispense&&r.preview?.length){
+   const cell=element('td');
+   for(const item of r.preview.slice(0,3)){
+    const price=item.price?item.price.toLocaleString('ko-KR')+'원':'가격 미확인';
+    const stock=r.preview.length>1?(item.sold?'품절 · ':item.available?'주문 가능 · ':'주문 미확인 · '):'';
+    const maker=r.review_reason?.includes('제조사')&&item.manufacturer?item.manufacturer+' · ':'';
+    cell.append(element('span','후보 · '+maker+item.pack+' · '+stock+price,'pack-offer muted'));
+   }
+   if(r.preview.length>3)cell.append(element('small','외 '+(r.preview.length-3)+'개 · 후보 펼치기','muted'));
    tr.append(cell);
   }else tr.append(element('td',isDispense?'—':r.candidate_offer&&Number.isFinite(r.candidate_offer.price)?r.candidate_offer.price.toLocaleString('ko-KR')+'원 (선택 후보)':hasPrice?(mock?'모의 ':'')+r.price.toLocaleString('ko-KR')+'원':'—'));
   const delta=element('td');delta.hidden=!canCompare;
@@ -381,6 +398,17 @@ document.addEventListener?.('onnuri-result',async event=>{
  // fresh result. Grade those candidates on the site as well so existing PCs
  // use the same code and pricing rules immediately after a page refresh.
  let incoming=value.result;
+ if(request?.kind==='SALE'&&globalThis.Otc&&incoming.source_complete===true&&!incoming.has_more&&!incoming.candidates?.length&&
+    (incoming.status==='NO_RESULT'||incoming.availability_basis==='EMPTY_SEARCH_RULE')){
+  const term=Otc.fallback(request);
+  if(term){
+   const next=Core.normalizeRequest({...request,query_text:term,attempt:crypto.randomUUID()});
+   const attempt=state.attempts.get(s.id);
+   const more=await requestSupplierDetail(s.id,next);
+   if(state.attempts.get(s.id)!==attempt||state.results.get(s.id)?.status!=='LOADING')return;
+   incoming=more||{status:'TIMEOUT',search_stage:'RESULT_WAIT'};
+  }
+ }
  if(s.id==='THESHOP'&&request?.kind==='DISPENSE'&&!request.package_filter&&!request.candidate_filter&&incoming.status==='FETCH_FAILED'&&extensionAtLeast(9,0)&&!extensionAtLeast(9,2)){
   incoming=await recoverShopPackages(request,incoming);
   if(state.attempts.get(s.id)!==value.attempt||state.results.get(s.id)?.status!=='LOADING')return;
@@ -436,7 +464,7 @@ function askDevice(){document.dispatchEvent(new Event('onnuri-status'));}
 document.addEventListener?.('onnuri-ready',()=>{setupControls();askDevice();});
 if(document.documentElement?.dataset.onnuriExtension)askDevice();
 if(hosted)$('mode').closest('label').hidden=true;
-Promise.all([fetch(hosted?'/catalog.json':'/api/catalog').then(r=>r.json()),fetch(hosted?'/suppliers.json':'/api/suppliers').then(r=>r.json())]).then(([c,s])=>{state.products=c.products;state.suppliers=s;notice();showRecent();suggestions();restoreWaitingSearch();}).catch(()=>{$('notice').textContent='상품 자료를 읽지 못했습니다. 화면을 새로고침하세요.';});
+Promise.all([fetch(hosted?'/catalog.json':'/api/catalog').then(r=>r.json()),fetch(hosted?'/suppliers.json':'/api/suppliers').then(r=>r.json())]).then(([c,s])=>{state.products=globalThis.Otc?c.products.map(Otc.prepare):c.products;state.suppliers=s;notice();showRecent();suggestions();restoreWaitingSearch();}).catch(()=>{$('notice').textContent='상품 자료를 읽지 못했습니다. 화면을 새로고침하세요.';});
 
 
 

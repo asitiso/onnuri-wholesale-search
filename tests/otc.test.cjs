@@ -1,0 +1,116 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const Core=require('../chrome-extension/product-core.js');
+const Otc=require('../public/otc.js');
+const Engine=require('../public/engine.js');
+const product=(name,opts={})=>Otc.prepare(Engine.product({name,manufacturer:'가상제약(주)',code:'987654321',...opts},'SALE',name));
+const req=(name,opts)=>Otc.request(product(name,opts),{client_id:'qa',attempt:'test'});
+const fresh={fresh_list:true,source_consistent:true,detail_confirmed:true};
+const sale=(name,pack,opts={})=>({name,pack,manufacturer:'가상제약',price:1234,price_unit:'PACK',orderable:true,cart_ready:true,evidence:fresh,...opts});
+function assess(name,rows,id='SEHWA',complete=true){
+ const q=req(name);
+ const answer=Core.selectResult(q,id,{status:'OK',rows,source_complete:complete});
+ return Otc.resolve(q,{...answer,wholesale_id:id,mode:'LIVE'});
+}
+test('일반약의 포장어를 표준화하고 검색에는 브랜드 숫자와 제형을 남긴다',()=>{
+ for(const [name,quantity,unit,query,content] of [
+  ['시험연고10그람',10,'g','시험연고'],['시험크림0.1% 5그램',5,'g','시험크림'],
+  ['시험6프로 연질캅셀(30CP)',30,'캡슐','시험6프로연질캡슐'],['시험정(20T)',20,'정','시험정'],
+  ['시험6키즈시럽(10mL × 6포)',6,'포','시험6키즈시럽','10ml'],['시험산 2g*20포',20,'포','시험산','2g'],
+  ['시험액75밀리리터',75,'ml','시험액'],['시험패치 7매입',7,'매','시험패치']
+ ]){
+  const p=product(name),q=req(name);
+  assert.deepEqual([p.pack?.quantity,p.pack?.unit,p.pack?.content],[quantity,unit,content],name);
+  assert.equal(q.query_text,query);assert.equal(q.context.name,name);
+  assert.ok(!JSON.stringify(q).includes('987654321'));assert.equal(p.id,name);
+ }
+ for(const name of ['시험정500mg','시험비타6','시험정60정*2','시험정_(0.5g/1정)','시험연고10g+5g','시험액5mg/5mL','시험시럽 10ml*10포*5개','시험패치 5+1매','시험연고 10g*2','시험정 0T'])assert.ok(!product(name).pack,name);
+ const dp=Engine.product({name:'시험정5밀리그램_(5mg/1정)',code:'012345678'},'DISPENSE','rx');
+ assert.equal(Otc.prepare(dp),dp);assert.equal(Otc.request(dp,{attempt:'x',client_id:'y'}).query_text,dp.code);
+});
+test('한글·영문 포장 약어는 같은 검색 결과를 내고 5g과 15g을 섞지 않는다',()=>{
+ const items=['시험연고5그람','시험연고15G','시험6프로 10C','시험6프로 30캡슐','시험정 10T','시험시럽(10ml*6포)'].map(n=>product(n));
+ for(const [query,n] of [['시험연고 5g',0],['시험연고15그램',1],['시험6프로 10캡슐',2],['시험6프로 30C',3],['시험정10정',4],['시험시럽 6포',5]]){
+  assert.deepEqual(Engine.search(items,query).map(m=>m.product.name),[items[n].name],query);
+ }
+});
+test('g 표기는 제형과 실제 한 관의 용량으로 판정하고 담기 원문은 변형하지 않는다',()=>{
+ for(const [id,row] of [
+  ['SAMWON',sale('시험연고','10G')],['BOKSAN',sale('시험연고(신)','10g')],
+  ['GEOYOUNG',sale('시험연고(신포장) 10G 가상제약 행사','10G')],
+  ['GEOPHARM',sale('시험연고 10g 가상제약','10g')],
+  ['THESHOP',sale('시험연고','1개 (튜브)',{spec:'10그램',seller:'시험 판매처'})],
+  ['BAEKJE',sale('시험연고10G','1EA')]
+ ]){
+  const result=assess('시험연고10그람',[sale('시험연고5g','1EA'),row],id,id!=='THESHOP');
+  assert.equal(result.status,'AVAILABLE',id);assert.equal(result.price,row.price);
+  assert.equal(result.cart_item.name,row.name);assert.equal(result.cart_item.pack,row.pack);
+  assert.match(result.confirmed_pack,/10\s*(?:g|그램)/i);
+ }
+ for(const row of [sale('시험크림','10g'),sale('시험연고5g','10g'),sale('시험연고','0.5g*20EA'),sale('시험연고','5g*2'),sale('시험연고10g','1EA(10개입)'),sale('시험연고10g','2EA'),sale('시험연고','10g',{manufacturer:'가상제약바이오'}),sale('시험연고(구)','10g'),sale('시험연고','10g',{evidence:{fresh_list:false,source_consistent:true}})]){
+  const res=assess('시험연고10그람',[row]);assert.ok(!res.price&&!res.cart_item,row.name+row.pack);
+ }
+});
+test('시럽의 1포 용량과 외부 판매 단위를 독립 대조하고 묶음가를 환산하지 않는다',()=>{
+ const target='시험키즈시럽(10ml*6포)';
+ for(const [name,pack] of [['시험키즈시럽','10mL/6P'],['시험키즈시럽(OTC) 10ml','6P'],['시험키즈시럽10ml 6P 가상제약','6P'],['시험키즈시럽 10ml*6P 가상제약','10ml*6P']]){
+  assert.equal(assess(target,[sale(name,pack)]).price,1234,name);
+ }
+ for(const [name,pack] of [['시험키즈시럽','6P'],['시험키즈시럽','20ml/6P'],['시험키즈시럽 20ml','10ml/6P'],['시험키즈시럽','10ml/60P'],['시험키즈시럽','10ml/6P*5EA'],['시험키즈에스시럽','10ml/6P'],['시험시럽','10ml/6P']]){
+  const r=assess(target,[sale(name,pack)]);assert.ok(!r.price&&!r.cart_item,name+pack);
+ }
+});
+test('표시 차이를 허용해도 브랜드·함량·판본·제조사와 목록 근거는 보존한다',()=>{
+ const target='시험6프로 10정';
+ for(const label of ['시험6프로정(RENEWAL)','시험6프로(안전캡)(PTP)','시험6프로안전캡','시험6프로(신포장) 10T 가상제약']){
+  assert.equal(assess(target,[sale(label,'10T'),sale('시험6브이정','10T')]).status,'AVAILABLE',label);
+ }
+ for(const label of ['시험프로정','시험60프로정','시험6프로이알서방정','시험6프로브이정','시험6프로(어린이)','시험6프로골드정','시험6프로(구)','시험6프로장용정','시험6프로(다른맛)']){
+  assert.ok(!assess(target,[sale(label,'10T')]).price,label);
+ }
+ for(const row of [sale('시험정650mg','10T'),sale('시험정500mg','650mg/10T'),sale('시험정','10T'),sale('시험정500mg','10T*10EA')])assert.ok(!assess('시험정500mg10정',[row]).price,row.pack);
+ assert.equal(assess('시험정500mg10정',[sale('시험정','500mg/10T')]).price,1234);
+ assert.ok(!assess('시험정10정(신포장)',[sale('시험정','10T')]).price);
+ assert.ok(!assess('시험정10정(신포장)',[sale('시험정(구)','10T')]).price);
+ assert.ok(!assess('시험정10정',[sale('시험정','10T'),sale('시험정','10T',{price:2222})]).price);
+});
+test('일부 목록과 제조사 불일치 후보는 미확인으로 남기고 신뢰한 표시가만 미리 보인다',()=>{
+ const sold={orderable:null,explicit_sold_out:true,cart_ready:false},q='시험에프액75ml';
+ const partial=assess(q,[sale('시험에프액75ML(규격변경)','1EA',sold)],'BAEKJE',false);
+ assert.equal(partial.status,'MATCH_REVIEW');assert.equal(partial.preview[0].price,1234);assert.match(partial.review_reason,/일부/);
+ const hmp=assess(q,[sale('시험에프액(병) 75ml','1EA',{...sold,manufacturer:'가상에스티',price:null})],'HMP');
+ assert.equal(hmp.status,'MATCH_REVIEW');assert.match(hmp.review_reason,/제조사/);
+ const title='시험에프액 75ML/병 가상제약(OTC)';
+ const gp=assess(q,[sale(title,'75ML/병',{manufacturer:'가상제약(O',orderable:null,cart_ready:false})],'GEOPHARM');
+ assert.equal(gp.status,'PRICE_ONLY');assert.equal(gp.price,1234);assert.ok(!gp.cart_item);
+ for(const c of [sale('시험에프액 75ML/병','75ML/병',{manufacturer:'가상제약(O'}),sale(title,'75ML/병',{manufacturer:'가상제약(O',evidence:{fresh_list:true,source_consistent:false}}),sale('시험에프액','75ml/10EA')]){
+  const res=assess(q,[c],'GEOPHARM');assert.ok(!res.cart_item&&!res.price);
+ }
+});
+test('포장 미상은 확정 없이 실제 도매 포장을 제시하고 내부코드는 검색에서 제외한다',()=>{
+ const found=assess('시험연고',[sale('시험연고','5G'),sale('시험연고','10G'),sale('시험연고플러스','5G')]);
+ assert.equal(found.status,'MATCH_REVIEW');assert.equal(found.price,null);
+ assert.deepEqual(found.preview.map(x=>x.pack),['5G','10G']);assert.ok(!found.cart_item);
+ assert.equal(Otc.fallback(req('시험브랜드6이브30캡슐')),'시험브랜드');
+ assert.equal(Otc.fallback({kind:'DISPENSE',query_text:'012345678'}),'');
+});
+test('목록 밖 입력은 포장만 단서로 쓰고 입력하지 않은 제조사를 만들지 않는다',()=>{
+ const meta={attempt:'unknown',client_id:'pc'};
+ const q=Otc.typed('가상연고 12그람',meta);
+ assert.equal(q.query_text,'가상연고');assert.equal(q.context.manufacturer,undefined);
+ const c=Core.candidate('SAMWON',sale('가상연고','12g'));
+ const r=Otc.resolve(q,{mode:'LIVE',wholesale_id:'SAMWON',status:'MATCH_REVIEW',candidates:[c],source_complete:true});
+ assert.equal(r.status,'MATCH_REVIEW');assert.equal(r.preview[0].price,1234);assert.ok(!r.cart_item);
+ for(const input of ['건강기능식품 6개월분','검사정 _(10mg/1정)','123456789','정체불명','시험정 200mg'])assert.equal(Otc.typed(input,meta),null);
+});
+test('공개 목록 전체를 판매·조제 구분과 ID를 유지하며 검색 요청으로 바꾼다',()=>{
+ const catalog=require('../catalog/public.json').products;
+ const meta={client_id:'qa',attempt:'test'};
+ for(const item of catalog){
+  const p=Otc.prepare(item),r=Otc.request(p,meta);
+  assert.equal(p.id,item.id);assert.equal(r.kind,p.type);
+  assert.doesNotThrow(()=>Core.normalizeRequest(r),p.name);
+  if(p.type==='DISPENSE')assert.deepEqual(r,Core.fromProduct(item,meta));
+  else {assert.equal(r.context.name,item.name);assert.ok(!('internal_code' in r.context));}
+ }
+});
