@@ -168,10 +168,11 @@
   const unit=p?.unit||d.actual.unit;
   const expected=title(wanted,unit);
   if(expected.length<2)return null;
-  const actual=title(name,unit);let note='';
+  const actual=title(r.ingredient?name.replace('('+r.ingredient+')',''):name,unit);let note='';
   // Additional parenthesized ingredient text may be a different product.
   // Offer a labelled preview only, never silently delete it to match.
   if(actual!==expected&&actual.startsWith(expected)&&/^\([^()]*(?:산(?:나트륨|염)?|추출물|염산염|수화물)\)$/.test(actual.slice(expected.length)))note='성분 표기 확인';
+  else if(c.supplier==='BOKSAN'&&/\(20\d{2}\)$/.test(name)&&title(name.slice(0,-6),unit)===expected)note='상품 표기 확인';
   else if(actual===expected+'(p)'||actual===expected+'(제품명변경)')note='상품 표기 확인';
   else if(actual!==expected)return null;
   const old=edition(wanted),version=edition(name+' '+text(c.raw_pack));
@@ -264,33 +265,75 @@
     base(p.name)===original&&Core.saleMaker(p.manufacturer)===maker);
   return matches.length===1?matches[0]:null;
  }
+ // Some master entries use "brand capsule (count) ingredient". A shorter
+ // query can find the list, but the ingredient must still be proved in it.
+ const ingredientTail=/^(.{2,}?(?:연질|경질)?캡슐)\(\d+캡슐\)([가-힣]{3,20})$/;
+ function lookup(r,id){
+  if(r?.kind!=='SALE'||r.candidate_filter||!ingredientTail.test(key(r.context?.name))||
+    !['BOKSAN','BAEKJE','SEHWA','SAMWON','GEOPHARM'].includes(id))return r;
+  const stem=r.query_text.replace(/(?:연질|경질)?캡슐$/,'');
+  return stem.length>=2?{...r,query_text:stem}:r;
+ }
+ function observations(rows,eligible){
+  const out=[];
+  for(const row of rows){
+   const id=row.wholesale_id;
+   if(row.mode!=='LIVE'||row.selected_candidate||row.candidate_offer||!eligible(id)||
+      !['MATCH_REVIEW','AVAILABLE','SOLD_OUT','PRICE_ONLY'].includes(row.status))continue;
+   for(const c of row.candidates||[])if(c.supplier===id&&c.evidence?.fresh_list)out.push({row,c,id});
+  }
+  return out;
+ }
+ function liveContext(r,rows,eligible=()=>true,selected=false){
+  const ctx=r.context;
+  if(!selected||r.kind!=='SALE'||!ctx?.name||r.package_filter||r.candidate_filter||!countUnit(ctx.pack?.unit)||ctx.pack.content)return r;
+  const tail=key(ctx.name).match(ingredientTail);
+  if(ctx.manufacturer&&!tail)return r;
+  const sources=new Set(),makers=new Set(),doses=new Set();
+  let detail=false,ingredient=false;
+  const test=tail?{...r,context:{...ctx,name:tail[1]},ingredient:tail[2]}:r;
+  for(const {id,c} of observations(rows,eligible)){
+   const maker=Core.saleMaker(c.raw_manufacturer);
+   if(!maker||maker.length<2||!/[가-힣a-z]/i.test(maker))continue;
+   const candidate={...test,context:{...test.context,manufacturer:ctx.manufacturer||c.raw_manufacturer}};
+   const {found}=dosage(candidate,c);
+   if(found&&!ctx.strength&&!strengths(ctx.name))candidate.context.strength=found;
+   if(check(candidate,c)?.note!=='')continue;
+   makers.add(maker);
+   if(found)doses.add(found);
+   if(!trusted(c,id))continue;
+   if(c.evidence.detail_confirmed){
+    detail=true;
+    if(tail&&key(c.raw_name).includes('('+tail[2]+')'))ingredient=true;
+   }
+   if(!tail||found&&c.evidence.detail_confirmed)sources.add(id);
+  }
+  if(!detail||makers.size!==1||doses.size>1)return r;
+  if(tail)return ctx.manufacturer&&ingredient&&sources.size>=2&&doses.size===1?test:r;
+  if(sources.size<3)return r;
+  return {...r,context:{...ctx,manufacturer:[...makers][0]}};
+ }
  // Rebuild evidence on every render. Sellers in one marketplace count once.
  function corroborateStrength(r,rows,eligible=()=>true){
   const ctx=r?.context,pack=r?.package_filter||ctx?.pack;
   if(r?.kind!=='SALE'||r.candidate_filter||!ctx?.manufacturer||!ctx.name||pack?.content||
      !['정','캡슐'].includes(pack?.unit)||strengths(ctx.name)||ctx.strength)return rows;
   const sources=new Set(),values=new Set(),usable=new Set();
-  for(const row of rows){
-   const id=row.wholesale_id;
-   if(row.mode!=='LIVE'||row.selected_candidate||row.candidate_offer||!eligible(id)||
-      !['MATCH_REVIEW','AVAILABLE','SOLD_OUT','PRICE_ONLY'].includes(row.status))continue;
-   for(const c of row.candidates||[]){
-    if(c.supplier!==id||!c.evidence?.fresh_list)continue;
-    const {found}=dosage(r,c);
-    if(!found||check(r,c)?.note!=='함량 확인')continue;
-    values.add(found);
-    if(!trusted(c,id)||!c.evidence.detail_confirmed||!/^\d+(?:\.\d+)?(?:mg|mcg)$/.test(found))continue;
-    const test={...r,context:{...ctx,strength:found}};
-    if(check(test,c)?.note!==''||c.list_name&&check(test,{...c,list_name:''})?.note!=='')continue;
-    sources.add(id);usable.add(row);
-   }
+  for(const {row,id,c} of observations(rows,eligible)){
+   const {found}=dosage(r,c);
+   if(!found||check(r,c)?.note!=='함량 확인')continue;
+   values.add(found);
+   if(!trusted(c,id)||!c.evidence.detail_confirmed||!/^\d+(?:\.\d+)?(?:mg|mcg)$/.test(found))continue;
+   const test={...r,context:{...ctx,strength:found}};
+   if(check(test,c)?.note!==''||c.list_name&&check(test,{...c,list_name:''})?.note!=='')continue;
+   sources.add(id);usable.add(row);
   }
   if(values.size!==1||sources.size<2)return rows;
   const [strength]=values;
   return rows.map(row=>{
    if(!usable.has(row)||row.status!=='MATCH_REVIEW')return row;
    const checked=resolve({...r,context:{...ctx,strength}},row);
-   if(checked.status!=='AVAILABLE'||!checked.price)return row;
+   if(checked.status!=='SOLD_OUT'&&(!['AVAILABLE','PRICE_ONLY'].includes(checked.status)||!checked.price))return row;
    return {...checked,corroborated_strength:strength};
   });
  }
@@ -307,7 +350,7 @@
   const seen=new Map();
   for(const p of products){
    const family=packFamily(p);
-   if(!family||title(p.name,p.pack.unit)!==key(query))continue;
+   if(!family||title(key(p.name).match(ingredientTail)?.[1]||p.name,p.pack.unit)!==key(query))continue;
    if(seen.has(family)&&seen.get(family)!==p.pack.quantity)return true;
    seen.set(family,p.pack.quantity);
   }
@@ -472,5 +515,5 @@
   const {pack,...context}=r.context;
   return {...r,context};
  }
- return {prepare,request,resolve,fallback,typed,legacyLookup,shopDetailRequest,listedFill,alternativeProduct,corroborateStrength,brandChoices,sibling,isBundle,missingBundle};
+ return {prepare,request,resolve,fallback,typed,legacyLookup,shopDetailRequest,listedFill,alternativeProduct,corroborateStrength,brandChoices,sibling,isBundle,missingBundle,liveContext,lookup};
 });

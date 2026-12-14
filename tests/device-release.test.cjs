@@ -534,6 +534,11 @@ test('더샵은 목록의 함량과 상세 규격, 보험코드, 지역·공장 
  for(const edit of [{dose:'50mg'},{listCode:'999999999'},{detailCode:'999999999'}])assert.equal((await run(edit)).rows.length,0);
  for(const edit of [{stock:'지역 0 공장 0'},{stock:'재고 확인중'},{disabled:true}])assert.equal((await run(edit)).rows[0].orderable,null);
  const otc={sale:true,listCode:'-',detailCode:'-',detailTitle:'검사연질캡슐(알피바이오)'};
+ const alias={...otc,detailTitle:'검사연질캡슐(수출명:시험캡슐)'};
+ const found=await run(alias);assert.equal(found.status,'OK');assert.equal(found.rows[0].list_name,'검사연질캡슐');
+ assert.equal(found.rows[0].name,alias.detailTitle);assert.equal(found.rows[0].price,10100);
+ for(const change of [{listMaker:'타사'},{dose:'50mg'},{detailTitle:'검사연질캡슐(수출명:)'},{detailTitle:'검사연질캡슐브이(수출명:시험캡슐)'},{detailTitle:'검사연질캡슐(수출명:시험캡슐)서방형'}])
+  assert.ok(!(await run({...alias,...change})).rows.some(r=>r.price||r.orderable));
  const same=await run(otc);assert.equal(same.status,'OK');assert.equal(same.rows[0].name,otc.detailTitle);assert.equal(same.rows[0].list_name,'검사연질캡슐');
  for(const changes of [{listMaker:'다른제약'},{detailTitle:'검사연질캡슐(서방형)'},{dose:'10mg'},{optionPack:'10캡슐 (병)'}])assert.ok((await run({...otc,...changes})).rows.every(r=>!r.evidence.detail_confirmed&&!r.orderable&&!r.price));
  const liquid={sale:true,liquid:true,dose:'75밀리리터',listCode:'-',detailCode:'-',stock:'품절'};

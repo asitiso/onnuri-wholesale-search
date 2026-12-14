@@ -191,7 +191,8 @@ function connect(request,supplier){
    }
    const timer=setTimeout(()=>{if(state.attempts.get(s.id)===request.attempt&&state.results.get(s.id)?.status==='LOADING'){state.results.set(s.id,{wholesale_id:s.id,name:s.name,status:'TIMEOUT',mode:'LIVE'});render();}},65000);
    state.streams.push({close:()=>clearTimeout(timer)});
-   const lookup=extensionAtLeast(9,7)||!globalThis.Otc?request:Otc.legacyLookup(request,s.id);
+   const planned=globalThis.Otc?.lookup?.(request,s.id)||request;
+   const lookup=extensionAtLeast(9,7)||!globalThis.Otc?planned:Otc.legacyLookup(planned,s.id);
    document.dispatchEvent(new CustomEvent('onnuri-search',{detail:JSON.stringify({supplier:s.id,request:lookup})}));
   }
   render();return;
@@ -266,8 +267,9 @@ function siteAction(supplier, result) {
  };
  return link;
 }
-function displayOffer(r){
- if(globalThis.Otc)r=Otc.resolve(state.requests.get(r.wholesale_id)||state.request,r);
+function displayOffer(r,liveRequest){
+ const original=state.requests.get(r.wholesale_id);
+ if(globalThis.Otc)r=Otc.resolve(original?.candidate_filter?original:liveRequest,r);
  if(r.mode==='LIVE'&&r.status==='PRICE_ONLY'&&!r.package_offers?.length&&r.price&&r.candidates?.length){
   const rows=r.candidates.filter(c=>c.price===r.price&&(!r.selected_source_id||r.selected_source_id===c.source_id)&&
     (!r.confirmed_pack||r.confirmed_pack===c.raw_pack||r.confirmed_pack.endsWith(' · '+c.raw_pack))&&(!r.seller||c.seller===r.seller));
@@ -292,8 +294,9 @@ function render() {
  const request=state.request, isDispense=request.kind==='DISPENSE';
  const observations=[...state.results.values()];
  const eligible=id=>!state.requests.get(id)?.candidate_filter;
- const verified=Core.corroborateSaleRows(request,observations,eligible);
- const rows=(globalThis.Otc?.corroborateStrength?.(request,verified,eligible)||verified).map(displayOffer);
+ const liveRequest=globalThis.Otc?.liveContext?.(request,observations,eligible,state.selected?.type==='SALE')||request;
+ const verified=Core.corroborateSaleRows(liveRequest,observations,eligible);
+ const rows=(globalThis.Otc?.corroborateStrength?.(liveRequest,verified,eligible)||verified).map(row=>displayOffer(row,liveRequest));
  showPackChoices(rows);
  // Only compare exact, orderable, live offers for the selected sales pack.
  // Displayed prices are not adjusted for tax, rebates or minimum quantities.
@@ -324,6 +327,8 @@ function render() {
   if(r.error_category==='CHROME_BRIDGE_NOT_CONNECTED')status='미확인 · Chrome 연결 필요';
   if(hosted&&r.wholesale_id==='THESHOP'&&!extensionAtLeast(9,7)&&request.kind==='SALE'&&
      (r.status==='TIMEOUT'&&r.search_stage==='OFFER'||r.status==='FETCH_FAILED'))status+=' · 확장 0.9.7에서 포장 재조회';
+  if(hosted&&r.wholesale_id==='THESHOP'&&extensionAtLeast(9,7)&&!extensionAtLeast(9,9)&&
+     request.kind==='SALE'&&r.status==='TIMEOUT'&&r.search_stage==='OFFER')status+=' · 확장 0.9.9에서 수출명 표기 지원';
   if(r.status==='MATCH_REVIEW')status='미확인 · 상품 선택';
   if(r.review_reason)status=r.review_reason;
   if(r.wholesale_id==='SEHWA'&&r.status==='LOGIN_REQUIRED')status='로그인 또는 세화 의약품 주문 화면 열기';
@@ -457,7 +462,7 @@ function render() {
     comparable.length===1?' · 비교 가능 1곳 · 최저가 순위 없음':' · 최저가 순위 없음';
  $('summary').textContent=(mock?'모의 검증 · ':'')+'주문 가능 '+available+'곳 · 품절 '+sold+'곳'+(empty?' · 검색 결과 없음 '+empty+'곳':'')+
   (different?' · 다른 포장 '+different+'곳':'')+' · 미확인 '+unknown+'곳'+(chosen?' · 별도 선택 후보 확인 '+chosen+'곳':'')+(loading?' · 조회 중 '+loading+'곳':'')+
-  priceSummary;
+  (request.kind==='SALE'&&!request.context?.manufacturer&&liveRequest.context?.manufacturer?' · 도매 확인 제조사 '+liveRequest.context.manufacturer:'')+priceSummary;
  updateTiming(rows,loading);
 }
 
@@ -647,7 +652,7 @@ document.addEventListener?.('onnuri-channel',event=>{
  const wasOnline=Object.values(pcChannels).includes('CHROME_CONNECTED');
  pcChannels=value.channels;setupControls();
  const onlineCount=Object.values(pcChannels).filter(x=>x==='CHROME_CONNECTED').length;
- $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(installed()?' · 사용 중인 확장 '+document.documentElement.dataset.onnuriExtension:'')+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,8)?' · 품절·재고 표시와 중복 상품 확인은 확장 0.9.8로 갱신하세요.':'');
+ $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(installed()?' · 사용 중인 확장 '+document.documentElement.dataset.onnuriExtension:'')+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,9)?' · 더샵 수출명 표기 상품까지 확인하려면 확장 0.9.9로 갱신하세요.':'');
  if(hosted)$('device-connect').textContent=value.enabled?(onlineCount===8?'연결 다시 확인':'남은 '+(8-onlineCount)+'곳 접근 허용'):'8개 도매 연결';
  if(hosted&&setupArmed&&!value.enabled){document.dispatchEvent(new Event('onnuri-resume-install'));return;}
  if(value.enabled&&onlineCount)armSetup(false);

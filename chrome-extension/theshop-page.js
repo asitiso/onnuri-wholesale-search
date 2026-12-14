@@ -119,7 +119,11 @@ async function readTheShopResults(query, request, deadline) {
         const namedDetail=name&&identity(targetName)===identity(name);
         // Non-covered OTC products can have the contract manufacturer's name appended only in the detail.
         const contractor=name.match(/\(([^()]*(?:바이오|제약|약품|생명과학))\)$/)?.[0];
-        const contractName=request.kind==='SALE'&&contractor&&identity(name.slice(0,-contractor.length))===identity(targetName)&&
+        // Match a separately labelled export alias only after checking the
+        // full list name, maker, strength and selling pack against this detail.
+        const alias=name.match(/\(\s*수출명\s*[:：]\s*[가-힣A-Za-z][가-힣A-Za-z0-9 .-]{1,48}\)$/)?.[0];
+        const annotation=alias||contractor;
+        const contractName=request.kind==='SALE'&&annotation&&identity(name.slice(0,-annotation.length))===identity(targetName)&&
           ProductCore.saleMaker(listMaker)===ProductCore.saleMaker(manufacturer)&&!!listMaker&&!!spec&&
           identity(targetOption)===identity(spec+pack);
         const separateDose=byCode&&code===query&&listCodes.length===1&&listCodes[0]===query&&name&&spec&&pack&&

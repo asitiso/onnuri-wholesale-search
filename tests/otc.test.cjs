@@ -295,3 +295,54 @@ test('서로 다른 도매의 이번 상세에서 동일한 함량을 확인할 
  assert.equal(resolve([h,t],id=>id!=='THESHOP').status,'MATCH_REVIEW');
  assert.equal(h.status,'MATCH_REVIEW');
 });
+const freshResult=(q,id,rows,complete=true)=>({...Core.selectResult(q,id,{status:'OK',source_complete:complete,has_more:!complete,rows}),mode:'LIVE',wholesale_id:id});
+test('제조사가 빈 판매 마스터는 세 도매와 상세의 제조사가 일치해야 보완하고 충돌 시 철회한다',()=>{
+ const q=req('검사용큐10정',{manufacturer:''});
+ const site=(id,name='검사용큐정',opts={})=>freshResult(q,id,[sale(name,'10T',opts)]);
+ const rows=[site('BAEKJE'),site('SAMWON','검사용큐(PTP)'),site('GEOPHARM','검사용큐정 10T 가상제약'),site('HMP','검사용큐정(PTP) 200mg',{seller:'가'}),site('THESHOP','검사용큐정',{spec:'200밀리그램',seller:'나'})];
+ const recover=(v,ok=()=>true)=>Otc.liveContext(q,v,ok,true);
+ const r=recover(rows);
+ assert.equal(Core.saleMaker(r.context.manufacturer),'가상제약');
+ assert.equal(q.context.manufacturer,undefined);
+ assert.deepEqual(Otc.corroborateStrength(r,rows).map(a=>Otc.resolve(r,a).status),Array(5).fill('AVAILABLE'));
+ for(const s of [rows.slice(0,2),[rows[0],rows[0],rows[2]],rows.concat(site('BOKSAN','검사용큐정',{manufacturer:'다른회사'})),
+  [rows[0],rows[1],site('SEHWA','검사용큐브이정')],[rows[0],rows[1],{...rows[2],mode:'MOCK'}]])
+  assert.ok(!recover(s).context.manufacturer);
+ assert.ok(!recover(rows.slice(0,3),id=>id!=='GEOPHARM').context.manufacturer);
+ assert.ok(!Otc.liveContext(q,rows,()=>true,false).context.manufacturer);
+});
+test('포장 뒤 성분은 같은 성분이 명시된 상세와 별도 도매의 같은 함량이 있을 때 연결한다',()=>{
+ const q=req('시험 연질캡슐(10C)시험성분');
+ const make=(id,name,changes={})=>freshResult(q,id,[sale(name,'10C',changes)]);
+ const h=make('HMP','시험연질캡슐(시험성분)(PTP) 250mg',{orderable:null,cart_ready:false,explicit_sold_out:true,price:null});
+ const g=make('GEOYOUNG','시험연질캡슐250mg(PTP) 10C 가상제약',{orderable:null,cart_ready:false,stock_signal:'ZERO'});
+ const shop=make('THESHOP','시험연질캡슐',{spec:'250밀리그램',seller:'예시'});
+ const r=Otc.liveContext(q,[h,g,shop],()=>true,true);
+ const rows=Otc.corroborateStrength(r,[h,g,shop]).map(row=>Otc.resolve(r,row));
+ assert.deepEqual(rows.map(a=>a.status),['SOLD_OUT','PRICE_ONLY','AVAILABLE']);
+ assert.equal(rows[1].price,1234);assert.equal(rows[2].cart_item.name,'시험연질캡슐');
+ assert.equal(Otc.lookup(q,'BOKSAN').query_text,'시험');assert.equal(Otc.lookup(q,'HMP').query_text,'시험연질캡슐');
+ for(const list of [[h],[g,shop],[h,make('SEHWA','시험연질캡슐500mg')],[h,make('SEHWA','시험경질캡슐250mg')],[g,make('HMP','시험연질캡슐(다른성분)250mg')]])
+  assert.equal(Otc.liveContext(q,list,()=>true,true),q);
+});
+test('함량이 확인돼도 품절 판정은 전체 명시 품절만 허용한다',()=>{
+ const q=req('가상진10정'),c=sale('가상진정(PTP) 300mg','10T',{orderable:null,cart_ready:false,explicit_sold_out:true,price:null});
+ const t=freshResult(q,'THESHOP',[sale('가상진정','10정 (PTP)',{spec:'300밀리그램',seller:'나'})],false);
+ for(const complete of [true,false]){
+  const h=freshResult(q,'HMP',[c],complete);
+  assert.equal(Otc.corroborateStrength(q,[h,t])[0].status,complete?'SOLD_OUT':'MATCH_REVIEW');
+ }
+});
+test('연도 표시는 가격 확인 후보로 두고 다른 제조사·복합 규격은 자동 비교하지 않는다',()=>{
+ const row=sale('검사용큐액(2023)','75ml');
+ const seen=assess('검사용큐액75ml',[row],'BOKSAN');
+ assert.equal(seen.status,'MATCH_REVIEW');assert.equal(seen.preview[0].price,1234);
+ assert.match(seen.preview[0].name,/2023/);assert.ok(!seen.price&&!seen.cart_item);
+ for(const edit of [{name:'검사용큐액(2023)플러스'},{name:'검사용큐액(2023)(기획)'},{pack:'75ml*10EA'}])
+  assert.ok(!assess('검사용큐액75ml',[{...row,...edit}],'BOKSAN').preview?.length);
+});
+test('성분 메모가 붙은 10캡슐과 30캡슐도 브랜드로 고르고 다른 성분은 자동 연결하지 않는다',()=>{
+ const pair=[product('시험 연질캡슐(10C)시험성분'),product('시험 연질캡슐(30C)시험성분')];
+ assert.equal(Otc.brandChoices('시험',pair),true);
+ assert.equal(Otc.brandChoices('시험',[pair[0],product('시험 연질캡슐(30C)다른성분')]),false);
+});
