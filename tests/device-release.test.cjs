@@ -938,11 +938,11 @@ test('삼원 빈 목록 다음 포장 조회가 멈추면 새 시도로 삼원�
 });
 test('삼원 첫 화면이 이미 비어 있어도 재조회하며 실패한 시도를 0건으로 처리하지 않는다',async()=>{
  const jobs=[];
- const page=hostedPage(new Map(),{id:'qa-zero',type:'SALE',name:'검사상품10정',manufacturer:'가상제약',pack:{quantity:10,unit:'정'}},{setTimeout(fn,ms){if(ms<10000)jobs.push(fn);return fn;}});
+ const page=hostedPage(new Map(),{id:'qa-zero',type:'SALE',name:'검사상품10정',manufacturer:'가상제약',pack:{quantity:10,unit:'정'}},{setTimeout(fn,ms){jobs.push({fn,ms});return fn;}});
  await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.9';
  page.send('onnuri-channel',{ok:true,enabled:true,channels:{samwon:'CHROME_CONNECTED'}});
  const start=()=>{page.get('query').value=page.product.name;page.get('search-button').onclick();};
- const tick=()=>jobs.splice(0).forEach(fn=>fn());
+ const tick=(elapsed=10000)=>{for(const job of jobs.splice(0))if(job.ms<=elapsed)job.fn();else jobs.push(job);};
  const reply=result=>page.send('onnuri-result',{supplier:'SAMWON',attempt:page.searches.at(-1).request.attempt,result});
  const status=()=>page.get('rows').children.find(row=>row.children[0].textContent==='삼원').children[1].textContent;
  start();tick();tick();assert.equal(page.searches.length,2);
@@ -954,5 +954,15 @@ test('삼원 첫 화면이 이미 비어 있어도 재조회하며 실패한 시
  reply(Core.selectResult(page.searches.at(-1).request,'SAMWON',{status:'OK',source_complete:true,total_count:1,rows:[
   {name:'검사상품',pack:'10T',manufacturer:'가상제약',price:1570,price_unit:'PACK',orderable:true,evidence:{fresh_list:true,source_consistent:true}}
  ]}));assert.equal(status(),'주문 가능');
- start();tick();assert.equal(page.searches.length,7);
+ // A direct portal search may have cleared the list since the preceding
+ // successful app search. Allow a normal response before restarting once.
+ start();tick(5000);assert.equal(page.searches.length,7);
+ const old=page.searches.at(-1).request;
+ tick(12000);assert.equal(page.searches.length,8);
+ assert.equal(status(),'자동 재조회 중');
+ assert.notEqual(page.searches.at(-1).request.attempt,old.attempt);
+ page.send('onnuri-result',{supplier:'SAMWON',attempt:old.attempt,result:{status:'CANCELLED'}});
+ assert.equal(status(),'자동 재조회 중');
+ reply({status:'NO_RESULT',source_complete:true,total_count:0,has_more:false,candidates:[]});
+ tick(65000);assert.equal(status(),'검색 결과 없음');assert.equal(page.searches.length,8);
 });

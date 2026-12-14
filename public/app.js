@@ -178,9 +178,9 @@ function begin(request){closeStreams();state.epoch++;state.request=request;state
  $('identity').textContent=state.selected?meta(state.selected):request.kind==='DISPENSE'?'조제약 · 보험코드 검색':
   request.kind==='SALE'&&request.context?.pack?'입력한 포장 · '+packLabel(request.context.pack)+' · '+(request.context.manufacturer||'제조사 확인 필요'):'자유 검색 · 도매 원문 상품과 포장을 확인해 주세요.';if(request.package_filter)$('identity').textContent+=' · 선택 포장 '+packLabel(request.package_filter);$('price-title').textContent=request.kind==='DISPENSE'?'도매 포장 · 가격':'포장 가격';$('difference-title').hidden=true;$('candidates').replaceChildren();render();connect(request);}
 function retry(supplier,filter){liveTiming=null;const request=Core.normalizeRequest({...state.request,attempt:crypto.randomUUID(),...(filter?{candidate_filter:filter}:{candidate_filter:undefined})});state.attempts.set(supplier,request.attempt);const old=state.results.get(supplier);state.results.set(supplier,{wholesale_id:supplier,name:old.name,status:'LOADING',price:null});state.shown.delete(supplier);render();connect(request,supplier);}
-// A zero-row Samwon list may have no DOM changes on the next zero-row
-// response. Only remember whether rows were present, never a result or price.
-let samwonList='unknown';
+// A direct portal search may have cleared Samwon's grid since the last
+// app lookup. A confirmed empty response only shortens the wait for recovery.
+let samwonWasEmpty=false;
 function sendLookup(s,request,canRestart=true){
  const pending=state.results.get(s.id);
  const current=()=>state.attempts.get(s.id)===request.attempt&&state.results.get(s.id)===pending&&pending.status==='LOADING';
@@ -189,9 +189,9 @@ function sendLookup(s,request,canRestart=true){
  const planned=globalThis.Otc?.lookup?.(request,s.id)||request;
  const lookup=extensionAtLeast(9,7)||!globalThis.Otc?planned:Otc.legacyLookup(planned,s.id);
  if(s.id==='SAMWON'){
-  const previous=samwonList;
-  samwonList='unknown';
-  if(canRestart&&extensionAtLeast(9,9)&&previous!=='populated'&&request.kind==='SALE'&&
+  const restartDelay=samwonWasEmpty?3800:8500;
+  samwonWasEmpty=false;
+  if(canRestart&&extensionAtLeast(9,9)&&request.kind==='SALE'&&
      !request.candidate_filter&&!request.package_filter&&Core.planQueries(lookup).length===1){
    // Superseding a pending direct lookup cancels its collector and reloads
    // the dedicated tab. Accept only the new attempt, even if the old one
@@ -202,7 +202,7 @@ function sendLookup(s,request,canRestart=true){
     state.attempts.set(s.id,next.attempt);state.requests.set(s.id,next);
     pending.restarting=true;render();
     sendLookup(s,next,false);
-   },previous==='empty'?3800:8500);
+   },restartDelay);
    state.streams.push({close:()=>clearTimeout(restart)});
   }
  }
@@ -653,7 +653,7 @@ document.addEventListener?.('onnuri-result',async event=>{
  const result=request?.kind==='DISPENSE'?Core.dispenseResult(request,s.id,incoming):
   request?.kind==='SALE'?Core.supplementSaleResult(request,s.id,incoming):incoming;
  const row={...result,wholesale_id:s.id,name:s.name,mode:'LIVE',observed_at:new Date().toISOString()};
- if(s.id==='SAMWON')samwonList=row.status==='NO_RESULT'&&row.source_complete&&!row.has_more&&row.total_count===0?'empty':row.candidates?.length?'populated':'unknown';
+ if(s.id==='SAMWON')samwonWasEmpty=row.status==='NO_RESULT'&&row.source_complete&&!row.has_more&&row.total_count===0;
  const bundle=globalThis.Otc?.missingBundle?.(request,row);
  if(bundle)row.readingBundle=bundle.label;
  state.results.set(s.id,row);render();
