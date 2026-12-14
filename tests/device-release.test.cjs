@@ -105,7 +105,7 @@ test('PC별 관리자 변경 권한과 암호화 보관·자동 로그인용 복
  await vault.remove('BAEKJE',pin);assert.equal(await vault.read('BAEKJE'),null);
 });
 
-function hostedPage(session,fixtureProduct){
+function hostedPage(session,fixtureProduct,timers={}){
  const nodes=new Map(),document=new EventTarget(),origin='https://onnuri-wholesale-search.vercel.app';
  function element(tag){
   return {tag,children:[],dataset:{},hidden:false,value:'',textContent:'',classList:{toggle(){}},
@@ -123,7 +123,7 @@ function hostedPage(session,fixtureProduct){
   sessionStorage:{getItem:k=>session.get(k)||null,setItem:(k,v)=>session.set(k,v),removeItem:k=>session.delete(k)},
   localStorage:{getItem:()=>null,setItem(){}},Engine:Array.isArray(product)?require('../public/engine.js'):{search:(rows,term)=>term?[{product:rows[0]}]:[]},
   fetch:async url=>({json:async()=>url.includes('catalog')?{products:[product].flat()}:stations}),
-  setTimeout(){return 1;},clearTimeout(){}});
+  setTimeout(){return 1;},clearTimeout(){},...timers});
  const searches=[];
  document.addEventListener('onnuri-search',e=>searches.push(JSON.parse(e.detail)));
  vm.runInContext(fs.readFileSync(path.join(__dirname,'../public/app.js'),'utf8'),context);
@@ -908,4 +908,51 @@ test('캡슐 수가 다른 상품은 확인된 마스터 포장만 새로 검색
  assert.equal(page.searches.length,16);assert.equal(page.searches[8].request.context.pack.quantity,10);
  assert.notEqual(page.searches[8].request.attempt,page.searches[0].request.attempt);
  assert.doesNotMatch(page.get('summary').textContent,/다른 포장/);
+});
+test('삼원 빈 목록 다음 포장 조회가 멈추면 새 시도로 삼원만 한 번 재시작하고 이전 응답을 버린다',async()=>{
+ const items=[10,30].map(n=>({id:'qa-again-'+n,name:'검사 연질캡슐('+n+'C)시험성분',type:'SALE',manufacturer:'가상제약'}));
+ const timers=new Map();
+ const page=hostedPage(new Map(),items,{setTimeout(fn,ms){timers.set(fn,ms);return fn;},clearTimeout(fn){timers.delete(fn);}});
+ await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.9';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:Object.fromEntries(page.stations.map(s=>[s.id.toLowerCase(),'CHROME_CONNECTED']))});
+ const tick=ms=>{for(const [fn,delay] of [...timers])if(delay<=ms&&timers.delete(fn))fn();};
+ const findSam=()=>page.searches.findLast(s=>s.supplier==='SAMWON').request;
+ const start=i=>{page.get('query').value=items[i].name;page.get('search-button').onclick();return findSam();};
+ const reply=(r,result)=>page.send('onnuri-result',{supplier:'SAMWON',attempt:r.attempt,result});
+ const status=()=>page.get('rows').children.find(row=>row.children[0].textContent==='삼원').children[1].textContent;
+ const empty={status:'NO_RESULT',source_complete:true,has_more:false,total_count:0,candidates:[]};
+ reply(start(1),empty);tick(9500);assert.equal(page.searches.length,8);
+ const pending=start(0);
+ for(const {supplier,request} of page.searches.slice(8))if(supplier!=='SAMWON')page.send('onnuri-result',{supplier,attempt:request.attempt,result:empty});
+ tick(5000);
+ assert.equal(page.searches.length,17);assert.equal(status(),'자동 재조회 중');
+ const fresh=findSam();assert.notEqual(fresh.attempt,pending.attempt);
+ assert.equal(fresh.query_text,'검사');assert.deepEqual(fresh.context,pending.context);assert.equal(fresh.context.pack.quantity,10);
+ reply(pending,empty);reply(pending,{status:'CANCELLED'});tick(10000);
+ assert.equal(status(),'자동 재조회 중');assert.equal(page.searches.length,17);
+ reply(fresh,empty);assert.equal(status(),'검색 결과 없음');
+ assert.match(page.get('summary').textContent,/검색 결과 없음 8곳.*전체 응답 종료/);
+ const old=start(1);tick(5000);const stale=findSam();assert.notEqual(old.attempt,stale.attempt);
+ const current=start(0);reply(stale,empty);reply(current,{status:'LOGIN_REQUIRED'});tick(10000);
+ assert.equal(status(),'로그인 필요');assert.equal(page.searches.length,34);
+});
+test('삼원 첫 화면이 이미 비어 있어도 재조회하며 실패한 시도를 0건으로 처리하지 않는다',async()=>{
+ const jobs=[];
+ const page=hostedPage(new Map(),{id:'qa-zero',type:'SALE',name:'검사상품10정',manufacturer:'가상제약',pack:{quantity:10,unit:'정'}},{setTimeout(fn,ms){if(ms<10000)jobs.push(fn);return fn;}});
+ await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.9';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:{samwon:'CHROME_CONNECTED'}});
+ const start=()=>{page.get('query').value=page.product.name;page.get('search-button').onclick();};
+ const tick=()=>jobs.splice(0).forEach(fn=>fn());
+ const reply=result=>page.send('onnuri-result',{supplier:'SAMWON',attempt:page.searches.at(-1).request.attempt,result});
+ const status=()=>page.get('rows').children.find(row=>row.children[0].textContent==='삼원').children[1].textContent;
+ start();tick();tick();assert.equal(page.searches.length,2);
+ reply({status:'TIMEOUT'});assert.match(status(),/응답 지연/);
+ start();reply({status:'FETCH_FAILED',error_category:'SUPPLIER_BUSY'});tick();
+ assert.equal(status(),'조회 실패');assert.equal(page.searches.length,3);
+ start();reply({status:'NO_RESULT',source_complete:true,total_count:0,has_more:false,candidates:[]});
+ start();tick();assert.equal(page.searches.length,6);
+ reply(Core.selectResult(page.searches.at(-1).request,'SAMWON',{status:'OK',source_complete:true,total_count:1,rows:[
+  {name:'검사상품',pack:'10T',manufacturer:'가상제약',price:1570,price_unit:'PACK',orderable:true,evidence:{fresh_list:true,source_consistent:true}}
+ ]}));assert.equal(status(),'주문 가능');
+ start();tick();assert.equal(page.searches.length,7);
 });

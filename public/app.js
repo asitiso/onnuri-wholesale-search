@@ -178,6 +178,36 @@ function begin(request){closeStreams();state.epoch++;state.request=request;state
  $('identity').textContent=state.selected?meta(state.selected):request.kind==='DISPENSE'?'조제약 · 보험코드 검색':
   request.kind==='SALE'&&request.context?.pack?'입력한 포장 · '+packLabel(request.context.pack)+' · '+(request.context.manufacturer||'제조사 확인 필요'):'자유 검색 · 도매 원문 상품과 포장을 확인해 주세요.';if(request.package_filter)$('identity').textContent+=' · 선택 포장 '+packLabel(request.package_filter);$('price-title').textContent=request.kind==='DISPENSE'?'도매 포장 · 가격':'포장 가격';$('difference-title').hidden=true;$('candidates').replaceChildren();render();connect(request);}
 function retry(supplier,filter){liveTiming=null;const request=Core.normalizeRequest({...state.request,attempt:crypto.randomUUID(),...(filter?{candidate_filter:filter}:{candidate_filter:undefined})});state.attempts.set(supplier,request.attempt);const old=state.results.get(supplier);state.results.set(supplier,{wholesale_id:supplier,name:old.name,status:'LOADING',price:null});state.shown.delete(supplier);render();connect(request,supplier);}
+// A zero-row Samwon list may have no DOM changes on the next zero-row
+// response. Only remember whether rows were present, never a result or price.
+let samwonList='unknown';
+function sendLookup(s,request,canRestart=true){
+ const pending=state.results.get(s.id);
+ const current=()=>state.attempts.get(s.id)===request.attempt&&state.results.get(s.id)===pending&&pending.status==='LOADING';
+ const timer=setTimeout(()=>{if(current()){state.results.set(s.id,{wholesale_id:s.id,name:s.name,status:'TIMEOUT',mode:'LIVE'});render();}},65000);
+ state.streams.push({close:()=>clearTimeout(timer)});
+ const planned=globalThis.Otc?.lookup?.(request,s.id)||request;
+ const lookup=extensionAtLeast(9,7)||!globalThis.Otc?planned:Otc.legacyLookup(planned,s.id);
+ if(s.id==='SAMWON'){
+  const previous=samwonList;
+  samwonList='unknown';
+  if(canRestart&&extensionAtLeast(9,9)&&previous!=='populated'&&request.kind==='SALE'&&
+     !request.candidate_filter&&!request.package_filter&&Core.planQueries(lookup).length===1){
+   // Superseding a pending direct lookup cancels its collector and reloads
+   // the dedicated tab. Accept only the new attempt, even if the old one
+   // finishes during recovery. Never infer an empty result from a delay.
+   const restart=setTimeout(()=>{
+    if(!current()||pending.received||!installed()||pcChannels.samwon!=='CHROME_CONNECTED')return;
+    const next=Core.normalizeRequest({...request,attempt:crypto.randomUUID()});
+    state.attempts.set(s.id,next.attempt);state.requests.set(s.id,next);
+    pending.restarting=true;render();
+    sendLookup(s,next,false);
+   },previous==='empty'?3800:8500);
+   state.streams.push({close:()=>clearTimeout(restart)});
+  }
+ }
+ document.dispatchEvent(new CustomEvent('onnuri-search',{detail:JSON.stringify({supplier:s.id,request:lookup})}));
+}
 function connect(request,supplier){
  for(const s of state.suppliers)if(!supplier||s.id===supplier)state.requests.set(s.id,request);
  if(hosted){
@@ -189,11 +219,7 @@ function connect(request,supplier){
    if(!installed()||pcChannels[s.id.toLowerCase()]!=='CHROME_CONNECTED'){
     state.results.set(s.id,{wholesale_id:s.id,name:s.name,status:'UNVERIFIED',error_category:'CHROME_BRIDGE_NOT_CONNECTED'});continue;
    }
-   const timer=setTimeout(()=>{if(state.attempts.get(s.id)===request.attempt&&state.results.get(s.id)?.status==='LOADING'){state.results.set(s.id,{wholesale_id:s.id,name:s.name,status:'TIMEOUT',mode:'LIVE'});render();}},65000);
-   state.streams.push({close:()=>clearTimeout(timer)});
-   const planned=globalThis.Otc?.lookup?.(request,s.id)||request;
-   const lookup=extensionAtLeast(9,7)||!globalThis.Otc?planned:Otc.legacyLookup(planned,s.id);
-   document.dispatchEvent(new CustomEvent('onnuri-search',{detail:JSON.stringify({supplier:s.id,request:lookup})}));
+   sendLookup(s,request);
   }
   render();return;
  }
@@ -331,7 +357,7 @@ function render() {
   }
   if(r.selected_candidate&&r.confirmed_candidate)name.append(element('small',r.confirmed_candidate.name+' · '+r.confirmed_candidate.pack,'confirmed-candidate'));
   if(r.mode==='LIVE'&&r.observed_at&&['AVAILABLE','SOLD_OUT','MATCH_REVIEW','PRICE_ONLY','NO_RESULT','CANDIDATE_CONFIRMED'].includes(r.status))name.title='도매 응답 '+new Date(r.observed_at).toLocaleString('ko-KR');
-  let status=r.status==='LOADING'&&r.retrying?'자동 재조회 중':labels[r.status]||'미확인';
+  let status=r.status==='LOADING'&&(r.retrying||r.restarting)?'자동 재조회 중':labels[r.status]||'미확인';
   if(r.status==='TIMEOUT'&&r.search_stage){
    const stages={'supplier-tab':'도매 탭 열기','order-document':'주문 화면 열기','search-document':'검색 화면 열기','result-table':'상품표 응답',OFFER:'판매처 상세',OPTIONS:'검색 목록',READY:'검색창 준비',RESULT_WAIT:'상품표 응답',SEARCH_CLICKED:'검색 응답',controls:'검색창 준비','initial-frames':'주문 화면 준비',list:'검색 목록',detail:'상품 상세'};
    if(stages[r.search_stage])status='응답 지연 · '+stages[r.search_stage];
@@ -576,6 +602,10 @@ document.addEventListener?.('onnuri-result',async event=>{
  const s=state.suppliers.find(s=>s.id===value.supplier);
  if(!s||!value.result||state.attempts.get(s.id)!==value.attempt||state.results.get(s.id)?.status!=='LOADING')return;
  if(state.results.get(s.id)?.retrying)return;
+ if(s.id==='SAMWON'){
+  if(state.results.get(s.id).received)return;
+  state.results.get(s.id).received=true;
+ }
  const request=state.requests.get(s.id);
  // Older extensions already send raw supplier packs and provenance with every
  // fresh result. Grade those candidates on the site as well so existing PCs
@@ -623,6 +653,7 @@ document.addEventListener?.('onnuri-result',async event=>{
  const result=request?.kind==='DISPENSE'?Core.dispenseResult(request,s.id,incoming):
   request?.kind==='SALE'?Core.supplementSaleResult(request,s.id,incoming):incoming;
  const row={...result,wholesale_id:s.id,name:s.name,mode:'LIVE',observed_at:new Date().toISOString()};
+ if(s.id==='SAMWON')samwonList=row.status==='NO_RESULT'&&row.source_complete&&!row.has_more&&row.total_count===0?'empty':row.candidates?.length?'populated':'unknown';
  const bundle=globalThis.Otc?.missingBundle?.(request,row);
  if(bundle)row.readingBundle=bundle.label;
  state.results.set(s.id,row);render();
