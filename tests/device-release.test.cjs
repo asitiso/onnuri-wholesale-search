@@ -783,3 +783,50 @@ test('더샵은 새 문서와 정확한 검색어를 함께 확인하고 지연�
  assert.equal(await run({cancel:true}),'CANCELLED');
  assert.equal(await run({href:'https://www.shop.co.kr/front/intro/login',login:true}),'LOGIN_REQUIRED');
 });
+test('일반약 이름에 여러 포장이 있으면 선택 후 한 번만 조회하고 다른 포장을 비교에서 분리한다',async()=>{
+ const items=['가상진10정','가상진소프트연질캡슐','가상진정 30정'].map((name,i)=>({type:'SALE',id:'otc-'+i,name,manufacturer:'가상제약'}));
+ const page=hostedPage(new Map(),items);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.8';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:Object.fromEntries(page.stations.map(s=>[s.id.toLowerCase(),'CHROME_CONNECTED']))});
+ page.get('query').value='가상진';page.get('search-button').onclick();
+ assert.equal(page.searches.length,0);assert.equal(page.get('supplier-table').hidden,true);
+ const box=page.get('pack-choices');assert.equal(box.hidden,false);
+ box.children.find(b=>b.textContent===items[0].name).onclick();
+ assert.equal(page.searches.length,8);
+ const first=page.searches[0].request;
+ const row=(name,pack,price)=>({name,pack,price,price_unit:'PACK',manufacturer:'가상제약',orderable:true,evidence:{fresh_list:true,source_consistent:true}});
+ const emit=(id,rows)=>page.send('onnuri-result',{supplier:id,attempt:first.attempt,result:Core.selectResult(first,id,{status:'OK',source_complete:true,rows})});
+ emit('BOKSAN',[row('가상진브이정','10T',888),row('가상진정','30T',1234),row('가상진정(신포장)','10T*10(100T)',12345)]);
+ emit('BAEKJE',[row('가상진정','10T',2111)]);emit('SAMWON',[row('가상진정','10T',2123)]);
+ assert.match(page.get('summary').textContent,/주문 가능 2곳.*다른 포장 1곳.*2,111원/);
+ const cells=page.get('rows').children.find(e=>e.children[0].textContent==='복산').children;
+ assert.match(cells[2].children.map(a=>a.textContent).join(' '),/30정.*1,234원.*10정×10개.*12,345원/);
+ assert.equal(cells[3].textContent,'');
+ box.children.find(b=>b.textContent==='30정 새로 검색').onclick();
+ assert.equal(page.searches.length,16);assert.equal(page.searches[8].request.context.pack.quantity,30);
+ assert.equal(page.searches[8].request.context.name,items[2].name);
+ assert.doesNotMatch(page.get('summary').textContent,/다른 포장 1곳|2,111원/);
+});
+test('지오팜은 선택 단위가 없을 때 신포장 묶음의 상세만 보완하고 지난 조회 응답은 버린다',async()=>{
+ const page=hostedPage(new Map(),[{type:'SALE',id:'qa-tablet',name:'가상진10정',manufacturer:'가상제약'}]);
+ await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.8';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:{geopharm:'CHROME_CONNECTED'}});
+ const start=()=>{page.get('query').value='가상진10정';page.get('search-button').onclick();return page.searches.at(-1).request;};
+ const raw=(tag,id,price)=>({name:'가상진정('+tag+') 10T*10EA 가상제약',manufacturer:'가상제약',pack:'10T*10EA',
+  source_product_id:id,price:price||null,price_unit:price?'PACK':'UNKNOWN',orderable:price?true:null,
+  evidence:{fresh_list:true,detail_confirmed:!!price,source_consistent:!!price}});
+ const emit=(q,price,id='456')=>{
+  const rows=[raw('구.이중캡','123'),raw('신.이중캡',id,price),raw('이중캡','789')];
+  const result=Core.selectResult(q,'GEOPHARM',{status:'OK',source_complete:true,rows});
+  page.send('onnuri-result',{supplier:'GEOPHARM',attempt:q.attempt,result});
+ };
+ const cell=()=>page.get('rows').children.find(e=>e.children[0].textContent==='지오팜').children[2].children[0].textContent;
+ const next=()=>new Promise(resolve=>setImmediate(resolve));
+ emit(start());assert.equal(page.searches.length,2);
+ const a=page.searches.at(-1).request;assert.equal(a.candidate_filter.source_id,'456');assert.match(cell(),/묶음가 조회 중/);
+ emit(start());const b=page.searches.at(-1).request;
+ emit(a,12345);await next();assert.doesNotMatch(cell(),/12,345/);
+ emit(b,23456,'321');await next();assert.doesNotMatch(cell(),/23,456|조회 중/);
+ emit(start());emit(page.searches.at(-1).request,34567);await next();
+ assert.match(cell(),/10정×10개.*34,567원/);assert.equal(page.searches.length,6);
+ assert.match(page.get('summary').textContent,/주문 가능 0곳.*다른 포장 1곳/);
+});

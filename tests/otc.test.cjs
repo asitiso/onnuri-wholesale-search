@@ -254,3 +254,44 @@ test('정확한 제조사 뒤의 지점 표시와 복산 앞 기호는 허용하
   }
  }
 });
+test('같은 정수의 파생 상품을 제외하고 본품의 다른 포장과 묶음 총액을 따로 안내한다',()=>{
+ const other=sale('가상진브이정','10T',{price:999});
+ const size=sale('가상진정','30T',{price:4321});
+ const bundle=sale('가상진정(신포장)','10T*10(100T)',{price:15432});
+ const r=assess('가상진10정',[other,size,bundle],'BOKSAN');
+ assert.equal(r.status,'MATCH_REVIEW');assert.equal(r.different_pack,true);
+ assert.deepEqual(r.alternatives.map(a=>[a.pack,a.price,a.available]),[['30정',4321,true],['10정×10개',15432,true]]);
+ assert.ok(!r.price&&!r.cart_item);assert.match(r.review_reason,/10정.*미조회/);
+ const list={price:null,price_unit:'UNKNOWN',orderable:null,evidence:{fresh_list:true,source_consistent:false}};
+ const gp=assess('가상진10정',[other,sale('가상진정(PTP) 30T 가상제약','30T'),sale('가상진정(구.이중캡) 10T*10EA 가상제약','10T*10EA'),
+  sale('가상진정(신.이중캡) 10T*10EA 가상제약','10T*10EA',list),sale('가상진정(이중캡) 10T*10EA 가상제약','10T*10EA',list)],'GEOPHARM');
+ assert.deepEqual(gp.alternatives.map(a=>[a.pack,a.price]),[['30정',1234],['10정×10개',null]]);
+ for(const result of [assess('가상진10정',[other,size],'BOKSAN',false),
+  assess('가상진10정',[other,size,sale('가상진정 300mg','10T')],'BOKSAN'),
+  assess('가상진10정',[other,sale('가상진서방정','30T'),sale('가상진정','10T*10(110T)'),sale('가상진정','30T',{manufacturer:'타사'})],'BOKSAN')]){
+  assert.ok(!result.different_pack);
+ }
+});
+test('서로 다른 도매의 이번 상세에서 동일한 함량을 확인할 때만 판매처별 포장가를 확정한다',()=>{
+ const q=req('가상진10정');
+ const live=(id,rows)=>({...Core.selectResult(q,id,{status:'OK',source_complete:true,rows}),wholesale_id:id,mode:'LIVE'});
+ const row=sale('가상진정(PTP) 300mg','10T',{seller:'가판매',hmp_item_code:'123456'});
+ const h=live('HMP',[row,{...row,seller:'나판매',price:1210,hmp_item_code:'654321'}]);
+ const shop=sale('가상진정','10정 (PTP)',{seller:'다판매',spec:'300밀리그램'});
+ const t=live('THESHOP',[shop]);
+ const resolve=(rows,eligible)=>Otc.corroborateStrength(q,rows,eligible).map(x=>Otc.resolve(q,x)).find(x=>x.wholesale_id==='HMP');
+ assert.match(Otc.resolve(q,h).review_reason,/함량/);
+ for(const rows of [[h,t],[t,h]]){
+  const r=resolve(rows);
+  assert.equal(r.status,'AVAILABLE');assert.equal(r.price,1210);assert.equal(r.cart_item.seller,'나판매');
+  assert.equal(r.corroborated_strength,'300mg');assert.deepEqual(r.cart_offers.map(a=>a.price),[1210,1234]);
+ }
+ for(const bad of [{mode:'MOCK'},{selected_candidate:true},{status:'FETCH_FAILED'}])
+  assert.equal(resolve([h,{...t,...bad}]).status,'MATCH_REVIEW');
+ for(const change of [{pack:'30정'},{pack:'10정*10개'},{spec:'500밀리그램'},{name:'가상진브이정'},{name:'가상진정(구포장)'},{manufacturer:'다른제약'},{evidence:{...fresh,detail_confirmed:false}}])
+  assert.equal(resolve([h,live('THESHOP',[{...shop,...change}])]).status,'MATCH_REVIEW');
+ for(const list of [[h],[h,h],[h,t,live('SEHWA',[sale('가상진정 500mg','10T')])]])
+  assert.equal(resolve(list).status,'MATCH_REVIEW');
+ assert.equal(resolve([h,t],id=>id!=='THESHOP').status,'MATCH_REVIEW');
+ assert.equal(h.status,'MATCH_REVIEW');
+});
