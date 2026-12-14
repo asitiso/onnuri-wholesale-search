@@ -238,13 +238,29 @@ test('상세를 열지 않은 HMP 다른 용량은 안내만 하고 1EA를 가�
  const body=page.get('rows').children,i=body.findIndex(e=>e.children[0].textContent==='HMP');
  assert.equal(body[i].children[1].textContent,'요청 20g 미확인 · 조회된 포장 10g');
  assert.equal(body[i].children[2].textContent,'—');
+ assert.equal(body[i+1].hidden,true);
+ const toggle=body[i].children[4].children.find(n=>n.className==='candidate-toggle');
+ assert.match(toggle.textContent,/후보 1/);toggle.onclick();assert.equal(body[i+1].hidden,false);
  const controls=body[i+1].children[0].children[0].children[1].children[0].children;
  assert.ok(!controls.some(el=>el.textContent.startsWith('1개')));
+ toggle.onclick();assert.equal(body[i+1].hidden,true);assert.equal(page.searches.length,1);
  const box=page.get('pack-choices');assert.equal(box.hidden,false);assert.equal(box.children[1].textContent,'10g 새로 검색');
  const select=box.children[1].onclick;select();select();
  assert.equal(page.searches.length,2);assert.notEqual(request.attempt,page.searches[1].request.attempt);
  assert.equal(page.searches[1].request.context.pack.quantity,10);assert.equal(page.searches[1].request.context.name,products[1].name);
  assert.equal(page.get('query').value,products[1].name);
+});
+test('최근 검색 네 건만 한 줄에 두고 이전 항목을 열거나 접어도 재조회하지 않는다',async()=>{
+ const items=Array.from({length:6},(_,i)=>({type:'SALE',name:'가상겔 '+(i+1)+'g',id:'recent-'+i,manufacturer:'가상제약'}));
+ const page=hostedPage(new Map(),items);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.8';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:{hmp:'CHROME_CONNECTED'}});
+ for(const p of items){page.get('query').value=p.name;page.get('search-button').onclick();}
+ const recent=page.get('recent-items'),last=recent.children.at(-1);
+ assert.equal(last.textContent,'전체 6개');assert.equal(recent.children.filter(n=>!n.hidden).length,5);
+ last.onclick();assert.equal(last.textContent,'접기');assert.equal(recent.children.filter(n=>!n.hidden).length,7);
+ last.onclick();assert.equal(recent.children.filter(n=>!n.hidden).length,5);assert.equal(page.searches.length,6);
+ last.onclick();recent.children[5].onclick();assert.equal(page.searches.length,7);
+ assert.equal(page.searches.at(-1).request.context.name,items[0].name);assert.equal(recent.children[0].textContent,items[0].name);
 });
 test('백제의 빠른 조회 실패만 한 번 자동 재조회하며 이전 요청이나 사용 중인 도매에는 재시도하지 않는다',async()=>{
  const page=hostedPage(new Map());await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.8';

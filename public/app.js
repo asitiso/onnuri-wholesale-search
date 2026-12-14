@@ -48,7 +48,23 @@ function connectionLink(){
  return link;
 }
 function meta(p){return p.type==='SALE'?`판매약 · ${p.pack?packLabel(p.pack):'포장 선택 필요'}`:`조제약 · ${/^\d{9}$/.test(p.code||'')?p.code:'보험코드 미등록'}`;}
-function showRecent(){const box=$('recent-items');box.replaceChildren();for(const id of recent){const p=state.products.find(p=>p.id===id);if(!p)continue;const b=element('button',p.name);b.onclick=()=>select(p);box.append(b);}}
+function showRecent(){
+ const box=$('recent-items'),products=recent.map(id=>state.products.find(p=>p.id===id)).filter(Boolean);
+ box.replaceChildren();$('recent').hidden=!products.length;
+ const buttons=products.map(p=>{
+  const b=element('button',p.name);b.title=p.name+' · '+meta(p);b.onclick=()=>select(p);box.append(b);return b;
+ });
+ const more=element('button',undefined,'recent-more');
+ const show=expanded=>{
+  box.className=expanded?'expanded':'';
+  buttons.forEach((button,i)=>{button.hidden=!expanded&&i>=4;});
+  more.textContent=expanded?'접기':'전체 '+buttons.length+'개';
+  more.setAttribute?.('aria-expanded',String(expanded));
+  more.onclick=()=>show(!expanded);
+ };
+ if(buttons.length>4)box.append(more);
+ show(false);
+}
 function suggestions(){const box=$('candidates');box.replaceChildren();const r=Engine.search(state.products,$('query').value);if($('query').value&&!r.length)box.append(element('p','목록에 없는 약도 검색 버튼 또는 Enter로 8개 도매에서 찾을 수 있습니다.','muted'));for(const item of r){const b=element('button',item.product.name,'candidate');b.append(element('span',(item.suggestion?'오타 후보 · ':'')+meta(item.product),'meta'));b.onclick=()=>select(item.product);box.append(b);}}
 function packLabel(pack){return (pack.content?pack.content+' × ':'')+pack.quantity+pack.unit;}
 // Show one common choice per pack. A click always starts a new live search.
@@ -164,7 +180,7 @@ function connect(request,supplier){
  }
  const epoch=state.epoch;const url='/api/stream?request='+encodeURIComponent(JSON.stringify(request))+'&mode='+$('mode').value+(supplier?'&supplier='+encodeURIComponent(supplier):'');const stream=new EventSource(url);state.streams.push(stream);if($('mode').value==='live')stream.addEventListener('start',()=>{if(epoch===state.epoch&&typeof document.dispatchEvent==='function')document.dispatchEvent(new Event('central-search-start'));});stream.addEventListener('result',event=>{if(epoch!==state.epoch)return;const r=JSON.parse(event.data);if(state.attempts.get(r.wholesale_id)!==r.attempt)return;state.results.set(r.wholesale_id,r);render();});stream.addEventListener('done',()=>stream.close());stream.onerror=()=>{stream.close();if(epoch!==state.epoch)return;for(const [id,r] of state.results)if(r.status==='LOADING'&&(!supplier||id===supplier)&&state.attempts.get(id)===request.attempt)state.results.set(id,{...r,status:'FETCH_FAILED'});render();};
 }
-function candidateBox(r){const box=element('details',undefined,'supplier-candidates');box.open=state.expanded.has(r.wholesale_id);box.ontoggle=()=>{if(box.isConnected){if(box.open)state.expanded.add(r.wholesale_id);else state.expanded.delete(r.wholesale_id);}};const count=r.candidates.length,showTotal=Number.isInteger(r.total_count)&&(r.total_count>count||r.source_complete&&!r.has_more),summary=element('summary',`${count}개 후보${showTotal?' / 전체 '+r.total_count+'개':''}${r.has_more||r.source_complete===false?' · 일부 결과 · 검색어/포장으로 좁혀 주세요':''}`);box.append(summary);const list=element('div');const shown=state.shown.get(r.wholesale_id)||20;
+function candidateBox(r){const box=element('div',undefined,'supplier-candidates');const count=r.candidates.length,showTotal=Number.isInteger(r.total_count)&&(r.total_count>count||r.source_complete&&!r.has_more),summary=element('div',`${count}개 후보${showTotal?' / 전체 '+r.total_count+'개':''}${r.has_more||r.source_complete===false?' · 일부 결과 · 검색어/포장으로 좁혀 주세요':''}`, 'candidate-heading');box.append(summary);const list=element('div');const shown=state.shown.get(r.wholesale_id)||20;
  for(const c of r.candidates.slice(0,shown)){
   const row=element('div',undefined,'supplier-candidate');
   const shopSale=state.request.kind==='SALE'&&r.wholesale_id==='THESHOP';
@@ -359,7 +375,26 @@ function render() {
   const supplier=state.suppliers.find(s=>s.id===r.wholesale_id);
   if(!mock&&supplier?.site_url)actions.append(siteAction(supplier,r));
   tr.append(actions);body.append(tr);
-  if(r.candidates?.length){const detail=element('tr'),cell=element('td');cell.colSpan=canCompare?5:4;cell.append(candidateBox(r));detail.append(cell);body.append(detail);}
+  if(r.candidates?.length){
+   const id=r.wholesale_id,detail=element('tr'),cell=element('td'),count=r.candidates.length;
+   const partial=r.has_more||r.source_complete===false;
+   const suffix=Number.isInteger(r.total_count)&&r.total_count>count?'/'+r.total_count:partial?' 일부':'';
+   const toggle=element('button',undefined,'candidate-toggle');
+   detail.id='offers-'+id;detail.className='candidate-detail';cell.colSpan=canCompare?5:4;
+   toggle.type='button';toggle.setAttribute?.('aria-controls',detail.id);
+   const update=()=>{
+    const open=state.expanded.has(id);
+    toggle.setAttribute?.('aria-expanded',String(open));
+    toggle.textContent=(open?'▾ ':'▸ ')+'후보 '+count+suffix;
+    toggle.title=r.name+' 후보 '+(open?'접기':'펼치기')+(partial?' · 일부 결과':'');
+    detail.hidden=!open;
+   };
+   toggle.onclick=()=>{
+    if(state.expanded.has(id))state.expanded.delete(id);else state.expanded.add(id);
+    update();
+   };
+   update();actions.append(toggle);cell.append(candidateBox(r));detail.append(cell);body.append(detail);
+  }
  }
  const available=rows.filter(r=>r.status==='AVAILABLE').length,sold=rows.filter(r=>r.status==='SOLD_OUT'&&r.availability_basis!=='EMPTY_SEARCH_RULE').length,loading=rows.filter(r=>r.status==='LOADING').length;
  const empty=rows.filter(r=>r.status==='NO_RESULT'||r.availability_basis==='EMPTY_SEARCH_RULE').length;
