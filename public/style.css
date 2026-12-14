@@ -39,3 +39,24 @@ td.best-price{font-weight:700;color:#006241;white-space:nowrap}
 #rows .candidate-detail>td{background:#f7faf8;font-weight:400;padding:5px 12px}
 .candidate-heading{font-size:11px;color:#526f5c;padding:2px 4px 4px}
 @media(max-width:1120px){#rows .row-actions select{max-width:140px}#rows .row-actions>*+*{margin-left:4px}#rows td{padding-inline:6px}}
+/* Keep the search field, connection state and product identity in view. */
+main:has(#selection:not([hidden])) .intro{display:none}
+main:has(#selection:not([hidden])) h1,
+main:has(#selection:not([hidden])) .search-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+#selection #title,#selection #identity{display:inline;vertical-align:baseline}
+#selection #identity{margin-left:10px;color:#587160}
+#selection #summary{margin:3px 0 5px}
+@media(max-height:780px){
+ body:has(#selection:not([hidden])) .topbar{height:42px}
+ main:has(#selection:not([hidden])){padding-top:8px;padding-bottom:6px}
+ main:has(#selection:not([hidden])) #notice{margin-bottom:7px;padding:3px 10px}
+ main:has(#selection:not([hidden])) .search-box{min-height:38px}
+ main:has(#selection:not([hidden])) .search-box input{padding:7px 0}
+ #recent{margin:7px 0}
+ #selection{padding:7px 12px;margin-top:7px}
+ #selection #title{font-size:16px}
+ #selection #pack-choices{margin:4px 0}
+ #selection th,#selection td{padding-block:4px}
+ #selection .confirmed-candidate{line-height:1.25}
+ footer{margin-top:6px}
+}
