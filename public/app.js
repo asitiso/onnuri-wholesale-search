@@ -65,7 +65,30 @@ function showPackChoices(rows){
   }
   return;
  }
- if(r.kind!=='SALE'||r.context?.pack||!r.context?.manufacturer||r.package_filter||r.candidate_filter||!state.selected)return;
+ if(r.kind!=='SALE'||!r.context?.manufacturer||r.package_filter||r.candidate_filter||!state.selected)return;
+ if(r.context.pack){
+  if(!globalThis.Otc?.alternativeProduct||!['g','ml'].includes(r.context.pack.unit)||
+     rows.some(row=>row.status==='LOADING'||row.status==='AVAILABLE'||row.candidate_offer))return;
+  const alternatives=new Map();
+  for(const row of rows){
+   if(row.mode!=='LIVE'||row.status!=='MATCH_REVIEW'||!row.review_reason?.includes('조회된 포장'))continue;
+   for(const c of row.candidates||[]){
+    const fill=Otc.listedFill(r,c);
+    if(!fill||alternatives.has(packLabel(fill)))continue;
+    const item=Otc.alternativeProduct(r,c,state.products);
+    if(item)alternatives.set(packLabel(fill),item);
+   }
+  }
+  if(!alternatives.size)return;
+  box.hidden=false;box.append(element('span','다른 포장'));
+  for(const [name,item] of alternatives){
+   const choice=element('button',name+' 새로 검색');choice.type='button';
+   choice.title=item.name+' · 8곳 실시간 조회';
+   choice.onclick=()=>{if(state.request===r){$('query').value=item.name;select(item);}};
+   box.append(choice);
+  }
+  return;
+ }
  const options=new Map();
  for(const row of rows)for(const p of row.pack_choices||[])options.set(packLabel(p),p);
  if(!options.size)return;
@@ -170,8 +193,9 @@ function candidateBox(r){const box=element('details',undefined,'supplier-candida
    verify.onclick=()=>retry(r.wholesale_id,{supplier:r.wholesale_id,...(c.source_id?{source_id:c.source_id,...(r.wholesale_id==='HMP'&&c.seller?{row_fingerprint:c.row_fingerprint}:{})}:{row_fingerprint:c.row_fingerprint})});
    row.append(verify);
   }
-  if(c.package?.quantity&&c.package.unit){
-   const pack=element('button',dispensing?c.raw_pack+' 포장 보기':packLabel(c.package)+'로 좁히기');
+  const sized=state.request.kind==='SALE'&&['g','ml'].includes((state.request.package_filter||state.request.context?.pack)?.unit);
+  if(c.package?.quantity&&c.package.unit&&!(sized&&c.package.quantity===1&&['개','관','병'].includes(c.package.unit))){
+   const pack=element('button',dispensing?c.raw_pack+' 포장 보기':packLabel(c.package)+' 포장 검색');
    pack.onclick=()=>{
     const {quantity,unit,content}=c.package;
     begin(Core.normalizeRequest({...state.request,attempt:crypto.randomUUID(),candidate_filter:undefined,package_filter:{quantity,unit,...(!dispensing&&content?{content}:{})}}));
@@ -248,7 +272,7 @@ function render() {
   if(r.confirmed_pack&&!isDispense)name.append(element('small','확인 포장 '+r.confirmed_pack,'confirmed-candidate'));
   if(r.selected_candidate&&r.confirmed_candidate)name.append(element('small',r.confirmed_candidate.name+' · '+r.confirmed_candidate.pack,'confirmed-candidate'));
   if(r.mode==='LIVE'&&r.observed_at&&['AVAILABLE','SOLD_OUT','MATCH_REVIEW','PRICE_ONLY','NO_RESULT','CANDIDATE_CONFIRMED'].includes(r.status))name.title='도매 응답 '+new Date(r.observed_at).toLocaleString('ko-KR');
-  let status=labels[r.status]||'미확인';
+  let status=r.status==='LOADING'&&r.retrying?'자동 재조회 중':labels[r.status]||'미확인';
   if(r.status==='TIMEOUT'&&r.search_stage){
    const stages={'supplier-tab':'도매 탭 열기','order-document':'주문 화면 열기','search-document':'검색 화면 열기','result-table':'상품표 응답',OFFER:'판매처 상세',OPTIONS:'검색 목록',READY:'검색창 준비',RESULT_WAIT:'상품표 응답',SEARCH_CLICKED:'검색 응답',controls:'검색창 준비','initial-frames':'주문 화면 준비',list:'검색 목록',detail:'상품 상세'};
    if(stages[r.search_stage])status='응답 지연 · '+stages[r.search_stage];
@@ -448,11 +472,23 @@ document.addEventListener?.('onnuri-result',async event=>{
  let value;try{value=JSON.parse(event.detail);}catch{return;}
  const s=state.suppliers.find(s=>s.id===value.supplier);
  if(!s||!value.result||state.attempts.get(s.id)!==value.attempt||state.results.get(s.id)?.status!=='LOADING')return;
+ if(state.results.get(s.id)?.retrying)return;
  const request=state.requests.get(s.id);
  // Older extensions already send raw supplier packs and provenance with every
  // fresh result. Grade those candidates on the site as well so existing PCs
  // use the same code and pricing rules immediately after a page refresh.
  let incoming=value.result;
+ // One retry of a failed, read-only initial lookup. A new search cancels
+ // the wait. Never retry a cart action, login, missing item or timed-out site.
+ if(s.id==='BAEKJE'&&request===state.request&&!request.candidate_filter&&incoming.status==='FETCH_FAILED'&&
+    !incoming.error_category&&!incoming.candidates?.length&&liveTiming&&monotonicNow()-liveTiming.start<12000){
+  const pending=state.results.get(s.id);
+  pending.retrying=true;render();
+  const retryRequest=Core.normalizeRequest({...request,attempt:crypto.randomUUID()});
+  const fresh=await requestSupplierDetail(s.id,retryRequest);
+  if(state.attempts.get(s.id)!==value.attempt||state.results.get(s.id)!==pending)return;
+  incoming=fresh||{status:'TIMEOUT',search_stage:'result-table'};
+ }
  if(s.id==='THESHOP'&&incoming.status==='FETCH_FAILED'&&globalThis.Otc){
   const unfiltered=Otc.shopDetailRequest(request);
   if(unfiltered){

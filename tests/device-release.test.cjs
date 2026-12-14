@@ -202,6 +202,46 @@ test('선택한 후보는 미확인에서 빼고 별도 표기하며 원포장�
  assert.match(page.get('summary').textContent,/주문 가능 0곳 · 품절 0곳 · 미확인 7곳.*선택 후보 확인 1곳/);
  assert.ok(cells()[4].children.some(el=>el.className==='cart-entry'));
 });
+test('상세를 열지 않은 HMP 다른 용량은 안내만 하고 1EA를 가격 비교 단위로 선택할 수 없다',async()=>{
+ const products=[20,10].map(n=>({type:'SALE',id:'qa-fill'+n,name:'가상겔 '+n+'g',manufacturer:'가상제약(주)'}));
+ const page=hostedPage(new Map(),products);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.8';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:{hmp:'CHROME_CONNECTED'}});
+ page.get('query').value=products[0].name;page.get('search-button').onclick();
+ const {request}=page.searches[0],raw={name:'가상겔(튜브) 10g',pack:'1EA',manufacturer:'가상제약',source_product_id:'86',price:null,price_unit:'UNKNOWN'};
+ const result=Core.selectResult(request,'HMP',{status:'OK',rows:[raw],source_complete:true});
+ page.send('onnuri-result',{supplier:'HMP',attempt:request.attempt,result});
+ const body=page.get('rows').children,i=body.findIndex(e=>e.children[0].textContent==='HMP');
+ assert.equal(body[i].children[1].textContent,'요청 20g 미확인 · 조회된 포장 10g');
+ assert.equal(body[i].children[2].textContent,'—');
+ const controls=body[i+1].children[0].children[0].children[1].children[0].children;
+ assert.ok(!controls.some(el=>el.textContent.startsWith('1개')));
+ const box=page.get('pack-choices');assert.equal(box.hidden,false);assert.equal(box.children[1].textContent,'10g 새로 검색');
+ const select=box.children[1].onclick;select();select();
+ assert.equal(page.searches.length,2);assert.notEqual(request.attempt,page.searches[1].request.attempt);
+ assert.equal(page.searches[1].request.context.pack.quantity,10);assert.equal(page.searches[1].request.context.name,products[1].name);
+ assert.equal(page.get('query').value,products[1].name);
+});
+test('백제의 빠른 조회 실패만 한 번 자동 재조회하며 이전 요청이나 사용 중인 도매에는 재시도하지 않는다',async()=>{
+ const page=hostedPage(new Map());await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.8';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:{baekje:'CHROME_CONNECTED'}});
+ const start=()=>{page.get('query').value=page.product.name;page.get('search-button').onclick();return page.searches.at(-1).request;};
+ const send=(r,status='FETCH_FAILED',more={})=>page.send('onnuri-result',{supplier:'BAEKJE',attempt:r.attempt,result:{status,...more}});
+ const status=()=>page.get('rows').children[0].children[1].textContent;
+ const initial=start();send(initial);send(initial);send(initial,'AVAILABLE');
+ assert.equal(status(),'자동 재조회 중');assert.equal(page.searches.length,2);
+ const extra=page.searches.at(-1).request;
+ assert.notEqual(extra.attempt,initial.attempt);assert.deepEqual(extra.context,initial.context);
+ send(extra,'AVAILABLE',{price:1234,match_grade:'EXACT'});await page.ready();
+ assert.equal(status(),'주문 가능');
+ const again=start();send(again);send(page.searches.at(-1).request);await page.ready();
+ assert.equal(status(),'조회 실패');assert.equal(page.searches.length,4);
+ const before=start();send(before);const retry=page.searches.at(-1).request;
+ const latest=start();send(retry,'AVAILABLE');send(latest,'LOGIN_REQUIRED');await page.ready();
+ assert.equal(status(),'로그인 필요');assert.equal(page.searches.length,7);
+ send(start(),'FETCH_FAILED',{error_category:'SUPPLIER_BUSY'});assert.equal(status(),'조회 실패');
+ send(start(),'TIMEOUT');send(start(),'NO_RESULT',{source_complete:true});
+ assert.equal(page.searches.length,10);
+});
 test('일반약은 같은 검색의 빈 응답에서만 1회 축약하고 이전 요청의 지연 응답은 폐기한다',async()=>{
  const product={type:'SALE',id:'qa-series',name:'가상상표6프로 10C',manufacturer:'가상제약'};
  const page=hostedPage(new Map(),product);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.6';

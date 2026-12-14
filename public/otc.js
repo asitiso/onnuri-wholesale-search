@@ -242,6 +242,28 @@
   }
   return row;
  }
+ // A marketplace skips detail reads for other sizes. A listing can explain
+ // the mismatch or point to a separate master item, never establish an offer.
+ function listedFill(r,c){
+  if(r?.kind!=='SALE'||r.candidate_filter||!r.context?.name||!c)return null;
+  const wanted=r.package_filter||r.context.pack;
+  if(!wanted||!measured(wanted.unit))return null;
+  const listing=c.supplier==='HMP'&&/^\d{1,18}$/.test(c.source_id||'')&&/^1(?:ea|개)$/i.test(c.raw_pack)&&
+    c.price==null&&c.price_unit==='UNKNOWN'&&!c.orderable&&!c.explicit_sold_out&&!c.cart_ready&&!c.seller;
+  if(!c.evidence?.fresh_list&&!listing)return null;
+  const item=check({...r,package_filter:undefined,context:{...r.context,pack:undefined}},c)?.choice;
+  return item&&item.unit===wanted.unit&&item.quantity>0&&!same(item,wanted)?item:null;
+ }
+ function alternativeProduct(r,c,products){
+  const pack=listedFill(r,c);
+  if(!pack||!r.context.manufacturer)return null;
+  const base=name=>key(name).replace(tokens,'').replace(/\(\)$/,'');
+  const original=base(r.context.name),maker=Core.saleMaker(r.context.manufacturer);
+  if(!original||!maker)return null;
+  const matches=products.filter(p=>p.type==='SALE'&&same(p.pack,pack)&&!p.pack.content&&
+    base(p.name)===original&&Core.saleMaker(p.manufacturer)===maker);
+  return matches.length===1?matches[0]:null;
+ }
  function resolve(r,row){
   if(r?.kind!=='SALE'||!r.context?.name||row.mode!=='LIVE'||!row.candidates?.length)return row;
   if(r.candidate_filter){
@@ -296,16 +318,15 @@
   }
   if(!related.length){
    const wanted=r.package_filter||r.context.pack;
-   if(wanted&&row.candidates.every(c=>c.supplier===id&&c.evidence?.fresh_list)){
+   if(wanted&&row.candidates.every(c=>c.supplier===id)){
+    const other=row.candidates.map(c=>listedFill(r,c));
+    if(other.every(Boolean)){
+     const labels=[...new Set(other.map(unitKey))];
+     return {...row,review_reason:'요청 '+unitKey(wanted)+' 미확인 · 조회된 포장 '+labels.slice(0,3).join(', ')};
+    }
+    if(!row.candidates.every(c=>c.evidence?.fresh_list))return row;
     const sameDimensions=row.candidates.filter(c=>dimensions(c,c.raw_name,wanted));
     if(sameDimensions.length)return {...row,review_reason:'같은 포장 · 상품명 확인 필요'};
-    if(measured(wanted.unit)){
-     const other=row.candidates.map(c=>check({...r,package_filter:undefined,context:{...r.context,pack:undefined}},c)?.choice);
-     if(other.every(p=>p&&p.unit===wanted.unit&&!same(p,wanted))){
-      const labels=[...new Set(other.map(unitKey))];
-      return {...row,review_reason:'요청 '+unitKey(wanted)+' 미확인 · 조회된 포장 '+labels.slice(0,3).join(', ')};
-     }
-    }
    }
    return row;
   }
@@ -338,5 +359,5 @@
   const {pack,...context}=r.context;
   return {...r,context};
  }
- return {prepare,request,resolve,fallback,typed,legacyLookup,shopDetailRequest};
+ return {prepare,request,resolve,fallback,typed,legacyLookup,shopDetailRequest,listedFill,alternativeProduct};
 });

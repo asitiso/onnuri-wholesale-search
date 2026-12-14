@@ -22,6 +22,17 @@ test('튜브 개수와 한 튜브의 용량을 분리해 다른 포장을 설명
   assert.equal(Core.salePackMatches(wanted,{...item,...delta}),false);
  }
 });
+test('다른 용량 안내는 동일 브랜드·제조사로 확실히 구분되는 마스터 상품 한 건만 연결한다',()=>{
+ const q=req('가상겔 20g'),item=product('가상겔 10g'),raw={name:'가상겔(튜브) 10g',pack:'1EA',manufacturer:'가상제약',source_product_id:'32'};
+ const c=Core.candidate('HMP',raw);
+ assert.equal(Otc.alternativeProduct(q,c,[item]),item);
+ for(const entries of [[item,item],[product('가상겔 10g',{manufacturer:'다른제약'})],[product('가상겔플러스 10g')],[product('가상겔 10g(구포장)')]]){
+  assert.equal(Otc.alternativeProduct(q,c,entries),null);
+ }
+ for(const change of [{name:'가상겔 10g*2'},{source_product_id:''},{name:'가상겔플러스 10g'},{manufacturer:'다른제약'},{pack:'2EA'},{name:'가상겔 10mg'},{name:'가상겔 20g'},{price:1234,price_unit:'PACK'}]){
+  assert.equal(Otc.listedFill(q,Core.candidate('HMP',{...raw,...change})),null);
+ }
+});
 test('일반약의 포장어를 표준화하고 검색에는 브랜드 숫자와 제형을 남긴다',()=>{
  for(const [name,quantity,unit,query,content] of [
   ['시험연고10그람',10,'g','시험연고'],['시험크림0.1% 5그램',5,'g','시험크림'],
