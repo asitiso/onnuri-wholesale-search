@@ -56,6 +56,7 @@ main:has(#selection:not([hidden])) .search-label{position:absolute;width:1px;hei
  #selection{padding:7px 12px;margin-top:7px}
  #selection #title{font-size:16px}
  #selection #pack-choices{margin:4px 0}
+ #selection #pack-choices:has(>button:only-of-type){display:inline-flex;vertical-align:middle;margin:0 0 0 12px}
  #selection th,#selection td{padding-block:4px}
  #selection .confirmed-candidate{line-height:1.25}
  footer{margin-top:6px}

@@ -125,11 +125,25 @@ async function searchGeopharmPage(query,deadline,request={},expectedJobId){
    candidates=filter.supplier&&filter.supplier!=='GEOPHARM'?[]:candidates.filter(({raw})=>filter.source_id?raw.source_product_id===filter.source_id:filter.row_fingerprint?raw.row_fingerprint===filter.row_fingerprint:false);
   }else if(request.package_filter||request.kind==='SALE'&&request.context?.pack){
    const desired=request.package_filter||request.context.pack;
-   candidates.sort((a,b)=>{
-    const matches=raw=>{const pack=core?.parsePack?.(raw.pack);return !!pack&&pack.quantity===desired.quantity&&pack.unit===desired.unit;};
-    const rank=raw=>core?.saleRowMatches?.(request,'GEOPHARM',raw)?2:Number(matches(raw));
-    return rank(b.raw)-rank(a.raw);
-   });
+   // Only order detail reads. The normal list/detail checks below and the
+   // retail matcher still determine identity, availability and price.
+   const rank=({raw})=>{
+    if(core?.saleRowMatches?.(request,'GEOPHARM',raw))return 5;
+    const pack=core?.parsePack?.(raw.pack);
+    if(pack&&pack.quantity===desired.quantity&&pack.unit===desired.unit)return 4;
+    if(request.kind!=='SALE'||!['정','캡슐'].includes(desired.unit)||!request.context?.manufacturer||
+       core?.saleMaker?.(raw.manufacturer)!==core?.saleMaker?.(request.context.manufacturer))return 0;
+    const base=request.query_text?.replace(/정$/,'');
+    if(!base||!raw.name.startsWith(base)||!/^(?:정)?(?:\(|\s|$)/.test(raw.name.slice(base.length)))return 0;
+    if(pack?.unit===desired.unit&&!pack.content)return 3;
+    if(pack?.content===desired.quantity+desired.unit&&pack.unit==='개'){
+     if(/\(구[. )]/.test(raw.name))return 0;
+     return /\(신[. )]/.test(raw.name)?2:1;
+    }
+    return 0;
+   };
+   const scores=new Map(candidates.map(item=>[item,rank(item)]));
+   candidates.sort((a,b)=>scores.get(b)-scores.get(a));
   }
   let reads=1;
   // Once a unique requested sale pack has a verified live price and enabled
