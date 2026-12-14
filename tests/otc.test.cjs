@@ -157,3 +157,47 @@ test('잘린 목록, 중복 후보, 포장·제조사가 모호한 품목은 자
  const noPack=assess('가상연고',[sale('가상연고','1EA'),sale('가상연고','15g',{manufacturer:'다른회사'})]);
  assert.ok(!noPack.pack_choices?.length);
 });
+test('마스터 제조사가 빠져도 도매 제조사까지 검증된 기존 판정만 유지한다',()=>{
+ const q=req('타이레놀정500mg10정',{manufacturer:''});
+ const base=sale('타이레놀정(존슨)','500/10T',{manufacturer:'켄뷰코리아판'});
+ const run=(id,c)=>{
+  const result=Core.selectResult(q,id,{status:'OK',rows:[c],source_complete:true});
+  return Otc.resolve(q,{...result,mode:'LIVE',wholesale_id:id});
+ };
+ for(const [id,name,pack] of [
+  ['BOKSAN',base.name,base.pack],['SAMWON','타이레놀정(PTP)','500mg/10T'],
+  ['BAEKJE','타이레놀정500MG(존슨)(성인용)','10T'],['THESHOP','타이레놀정500밀리그람','10정 (PTP)']
+ ]){
+  const c={...base,name,pack,seller:'예시'};
+  assert.equal(run(id,c).price,1234,id);
+  for(const bad of [{manufacturer:'다른회사'},{name:'우먼스타이레놀정500mg'},{pack:'110T'},{name:'타이레놀정650mg'}]){
+   const r=run(id,{...c,...bad});assert.ok(!r.cart_item&&!r.price,id);
+  }
+ }
+ const synthetic=Core.candidate('BOKSAN',{...base,manufacturer:'다른회사'});
+ const fake={candidates:[synthetic],status:'AVAILABLE',mode:'LIVE',match_grade:'EXACT',price:1234,wholesale_id:'BOKSAN'};
+ assert.ok(!Otc.resolve(q,fake).price);
+});
+test('더샵에서 제형을 단위로 쓰는 한 관은 규격, 단위, 상품명이 맞아야 한다',()=>{
+ const gel=sale('가상겔','1겔 (튜브)',{spec:'10그램',seller:'예시'});
+ const run=c=>assess('가상겔10g',[c],'THESHOP',false);
+ const r=run(gel);assert.equal(r.price,1234);assert.equal(r.confirmed_pack,'10그램 · 1겔 (튜브)');
+ assert.equal(r.cart_item.pack,gel.pack);assert.equal(r.cart_item.spec,gel.spec);
+ for(const bad of [{name:'가상크림'},{pack:'2겔 (튜브)'},{pack:'1크림 (튜브)'},{spec:'20그램'},{spec:''},{pack:'1겔 (튜브)×2'}]){
+  const out=run({...gel,...bad});assert.ok(!out.price&&!out.cart_item);
+ }
+ assert.equal(assess('가상겔',[gel],'THESHOP',false).pack_choices[0].quantity,10);
+});
+test('성분 표기가 있는 낱개는 직접 확인한 동일 도매 후보만 별도로 표시한다',()=>{
+ const q=req('가상겔10g'),raw=sale('가상겔(가상추출물)(튜브) 10g','1EA',{seller:'예시',source_product_id:'123'});
+ const initial=assess(q.context.name,[raw],'HMP',false);
+ assert.equal(initial.status,'MATCH_REVIEW');assert.equal(initial.preview[0].price,1234);assert.ok(!initial.cart_item);
+ const chosen={...q,candidate_filter:{supplier:'HMP',source_id:'123',row_fingerprint:Core.rowFingerprint(raw)}};
+ const run=rows=>Otc.resolve(chosen,{...Core.selectResult(chosen,'HMP',{status:'OK',rows,source_complete:false}),mode:'LIVE',wholesale_id:'HMP'});
+ const r=run([{...raw,price:1235}]);
+ assert.equal(r.status,'CANDIDATE_CONFIRMED');assert.equal(r.candidate_offer.price,1235);assert.equal(r.price,null);
+ assert.equal(r.cart_item.pack,'1EA');assert.equal(r.cart_item.source_id,'123');
+ for(const list of [[raw,raw],[{...raw,seller:'타사'}],[{...raw,pack:'2EA'}],[{...raw,name:'가상겔(가상추출물) 20g'}],[{...raw,evidence:{fresh_list:true}}]]){
+  const out=run(list);assert.ok(!out.price&&!out.cart_item&&!out.candidate_offer);
+ }
+});

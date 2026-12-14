@@ -121,8 +121,8 @@ function hostedPage(session,fixtureProduct){
  const send=(type,data)=>document.dispatchEvent(new DetailEvent(type,{detail:JSON.stringify(data)}));
  const context=vm.createContext({location:{origin},document,Event,CustomEvent:DetailEvent,crypto,ProductCore:Core,Otc:require('../public/otc.js'),
   sessionStorage:{getItem:k=>session.get(k)||null,setItem:(k,v)=>session.set(k,v),removeItem:k=>session.delete(k)},
-  localStorage:{getItem:()=>null,setItem(){}},Engine:{search:(rows,term)=>term?[{product:rows[0]}]:[]},
-  fetch:async url=>({json:async()=>url.includes('catalog')?{products:[product]}:stations}),
+  localStorage:{getItem:()=>null,setItem(){}},Engine:Array.isArray(product)?require('../public/engine.js'):{search:(rows,term)=>term?[{product:rows[0]}]:[]},
+  fetch:async url=>({json:async()=>url.includes('catalog')?{products:[product].flat()}:stations}),
   setTimeout(){return 1;},clearTimeout(){}});
  const searches=[];
  document.addEventListener('onnuri-search',e=>searches.push(JSON.parse(e.detail)));
@@ -146,6 +146,41 @@ test('미기재 포장은 이번 도매에서 확인된 선택지만 모아 새 
   assert.notEqual(request.attempt,first.attempt);assert.deepEqual(request.context.pack,{quantity:10,unit:'g'});
   assert.equal(request.context.name,product.name);assert.equal(request.context.manufacturer,product.manufacturer);
  }
+});
+test('짧은 브랜드로 검색해도 같은 화면에서 PMIT 상품과 포장을 바로 선택한다',async()=>{
+ const items=['가상연고5그람','가상연고10그람','가상크림'].map((name,i)=>({type:'SALE',id:'qa-'+i,name,manufacturer:'가상제약'}));
+ const page=hostedPage(new Map(),items);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.7';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:{baekje:'CHROME_CONNECTED'}});
+ page.get('query').value='가상';page.get('search-button').onclick();
+ assert.equal(page.searches[0].request.kind,'QUERY');
+ const box=page.get('pack-choices');assert.equal(box.hidden,false);
+ box.children.find(b=>b.textContent===items[1].name).onclick();
+ assert.equal(box.hidden,true);assert.equal(page.searches[1].request.context.pack.quantity,10);
+ assert.equal(page.searches[1].request.query_text,'가상연고');
+});
+test('더샵 제형 단위 검색 실패는 목록을 한 번 다시 읽고 최초 포장을 재검증한다',async()=>{
+ const page=hostedPage(new Map(),{type:'SALE',id:'qa-gel',name:'가상겔10g',manufacturer:'가상제약'});
+ await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.7';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:{theshop:'CHROME_CONNECTED'}});
+ const start=()=>{page.get('query').value='가상겔10g';page.get('search-button').onclick();return page.searches.at(-1).request;};
+ const send=(r,result)=>page.send('onnuri-result',{supplier:'THESHOP',attempt:r.attempt,result});
+ const reply=(request,spec)=>{
+  const raw={name:'가상겔',pack:'1겔 (튜브)',spec,manufacturer:'가상제약',orderable:true,cart_ready:true,price:1234,
+   price_unit:'PACK',seller:'시험',evidence:{fresh_list:true,source_consistent:true,detail_confirmed:true}};
+  send(request,Core.selectResult(request,'THESHOP',{status:'OK',source_complete:false,rows:[raw]}));
+ };
+ const cells=()=>page.get('rows').children.find(e=>e.children[0].textContent==='더샵').children;
+ for(const spec of ['20그램','10그램']){
+  const initial=start();send(initial,{status:'FETCH_FAILED'});
+  const extra=page.searches.at(-1).request;
+  assert.equal(initial.context.pack.quantity,10);assert.equal(extra.context.pack,undefined);assert.notEqual(extra.attempt,initial.attempt);
+  reply(extra,spec);await page.ready();
+  assert.equal(cells()[2].textContent,spec==='10그램'?'1,234원':'—');
+ }
+ const next=start();send(next,{status:'FETCH_FAILED'});
+ const extra=page.searches.at(-1).request,latest=start();
+ reply(extra,'10그램');send(latest,{status:'LOGIN_REQUIRED'});await page.ready();
+ assert.equal(cells()[1].textContent,'로그인 필요');assert.equal(page.searches.length,7);
 });
 test('일반약은 같은 검색의 빈 응답에서만 1회 축약하고 이전 요청의 지연 응답은 폐기한다',async()=>{
  const product={type:'SALE',id:'qa-series',name:'가상상표6프로 10C',manufacturer:'가상제약'};
