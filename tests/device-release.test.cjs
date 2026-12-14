@@ -394,6 +394,39 @@ test('도매의 빈 검색 결과는 직원 화면 요약의 명시적 품절 �
  assert.match(page.get('summary').textContent,/품절 1곳 · 검색 결과 없음 2곳 · 미확인 5곳/);
 });
 
+test('더샵이 품절 판매처 한 곳만 먼저 보내면 대표 가격을 비우고 포장과 원문 표시가는 보존한다',async()=>{
+ const product={id:'bottle',type:'SALE',name:'검사에프액75ml',pack:{quantity:75,unit:'ml'},manufacturer:'검사제약'};
+ const page=hostedPage(new Map(),product);
+ await page.ready();
+ page.document.documentElement.dataset.onnuriExtension='0.9.6';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:{theshop:'CHROME_CONNECTED'}});
+ const offer={name:'검사에프액',manufacturer:'검사제약',spec:'75밀리리터',pack:'1개 (병)',seller:'검증 판매처',
+  price:123,price_unit:'PACK',explicit_sold_out:true,evidence:{fresh_list:true,source_consistent:true,detail_confirmed:true}};
+ const show=rows=>{
+  page.get('query').value=product.name;
+  page.get('search-button').onclick();
+  const search=page.searches.at(-1);
+  const response={status:'OK',rows,source_complete:false,has_more:true};
+  if(rows.every(r=>r.explicit_sold_out))response.availability_basis='ALL_LISTED_OPTIONS_SOLD';
+  const result=Core.selectResult(search.request,'THESHOP',response);
+  page.send('onnuri-result',{supplier:'THESHOP',attempt:search.request.attempt,result});
+  const table=page.get('rows').children;
+  return {cells:table.find(tr=>tr.children[0].textContent==='더샵').children,detail:table.at(-1).children[0].children[0]};
+ };
+ const sold=show([offer]);
+ assert.equal(sold.cells[1].textContent,'품절');
+ assert.equal(sold.cells[2].textContent,'—');
+ assert.deepEqual(sold.cells[0].children.map(n=>n.textContent),['확인 포장 75밀리리터 · 1개 (병)']);
+ const candidate=sold.detail.children[1].children[0];
+ assert.match(candidate.children[3].textContent,/품절 표시가 123원/);
+ assert.ok(sold.cells[4].children.every(n=>n.textContent!=='담기'&&n.className!=='cart-entry'));
+ const available=show([offer,{...offer,price:456,seller:'다른 판매처',explicit_sold_out:false,orderable:true,cart_ready:true}]);
+ assert.equal(available.cells[1].textContent,'주문 가능');
+ assert.equal(available.cells[2].textContent,'456원');
+ assert.equal(available.cells[0].children[0].textContent,'다른 판매처');
+ assert.ok(available.cells[4].children.some(n=>n.className==='cart-entry'));
+});
+
 test('기존 Chrome 확장에서도 이름 입력 후 같은 시도의 도매 후보만 코드로 판정하고 더샵 포장을 실조회한다',async()=>{
  const product={id:'code-test',type:'DISPENSE',name:'검증약연질캡슐0.5밀리그램(성분명)_(0.5mg/1캡슐)',code:'123456789',minimum_unit:'캡슐'};
  const page=hostedPage(new Map(),product);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.1';
