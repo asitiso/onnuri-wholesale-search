@@ -885,3 +885,27 @@ test('단병 가격과 다른 포장을 분리하고 재검색 중에는 전 회
  assert.equal(cell('삼원')[3].textContent,'');assert.equal(cell('세화')[3].textContent,'');
  start();first();assert.notEqual(cell('복산')[1].textContent,'주문 가능');
 });
+test('캡슐 수가 다른 상품은 확인된 마스터 포장만 새로 검색하고 이전 표시가는 버린다',async()=>{
+ const items=[10,30].map(n=>({id:'qa-pack-'+n,name:'검사 연질캡슐('+n+'C)시험성분',type:'SALE',manufacturer:'가상제약'}));
+ const page=hostedPage(new Map(),items);await page.ready();page.document.documentElement.dataset.onnuriExtension='0.9.9';
+ page.send('onnuri-channel',{ok:true,enabled:true,channels:Object.fromEntries(page.stations.map(s=>[s.id.toLowerCase(),'CHROME_CONNECTED']))});
+ page.get('query').value=items[1].name;page.get('search-button').onclick();
+ const send=(id,raw)=>{
+  const request=page.searches.find(s=>s.supplier===id).request;
+  page.send('onnuri-result',{supplier:id,attempt:request.attempt,result:Core.selectResult(request,id,{status:'OK',source_complete:true,rows:[{manufacturer:'가상제약',pack:'10C',...raw}]})});
+ };
+ send('HMP',{name:'검사연질캡슐(시험성분)(PTP) 250mg',source_product_id:'12345',price:null,price_unit:'UNKNOWN'});
+ send('GEOYOUNG',{name:'검사연질캡슐250mg(PTP) 10C 가상제약',stock_signal:'ZERO',price:1380,price_unit:'PACK',evidence:{fresh_list:true,source_consistent:true,detail_confirmed:true}});
+ assert.match(page.get('summary').textContent,/다른 포장 2곳 · 미확인 0곳/);
+ const row=page.get('rows').children.find(e=>e.children[0].textContent==='지오영');
+ assert.match(row.children[2].children[0].textContent,/10캡슐.*재고 없음.*1,380원/);
+ const allText=el=>[el.textContent,...el.children.flatMap(allText)];
+ const detail=page.get('rows').children[page.get('rows').children.indexOf(row)+1];
+ assert.ok(!allText(detail).some(t=>/주문 미확인|이 상품 확인|10캡슐 포장 검색/.test(t)));
+ assert.equal(row.children[3].textContent,'');
+ const box=page.get('pack-choices');assert.equal(box.hidden,false);
+ box.children.find(c=>c.textContent==='10캡슐 새로 검색').onclick();
+ assert.equal(page.searches.length,16);assert.equal(page.searches[8].request.context.pack.quantity,10);
+ assert.notEqual(page.searches[8].request.attempt,page.searches[0].request.attempt);
+ assert.doesNotMatch(page.get('summary').textContent,/다른 포장/);
+});

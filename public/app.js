@@ -200,19 +200,21 @@ function connect(request,supplier){
  const epoch=state.epoch;const url='/api/stream?request='+encodeURIComponent(JSON.stringify(request))+'&mode='+$('mode').value+(supplier?'&supplier='+encodeURIComponent(supplier):'');const stream=new EventSource(url);state.streams.push(stream);if($('mode').value==='live')stream.addEventListener('start',()=>{if(epoch===state.epoch&&typeof document.dispatchEvent==='function')document.dispatchEvent(new Event('central-search-start'));});stream.addEventListener('result',event=>{if(epoch!==state.epoch)return;const r=JSON.parse(event.data);if(state.attempts.get(r.wholesale_id)!==r.attempt)return;state.results.set(r.wholesale_id,r);render();});stream.addEventListener('done',()=>stream.close());stream.onerror=()=>{stream.close();if(epoch!==state.epoch)return;for(const [id,r] of state.results)if(r.status==='LOADING'&&(!supplier||id===supplier)&&state.attempts.get(id)===request.attempt)state.results.set(id,{...r,status:'FETCH_FAILED'});render();};
 }
 function candidateBox(r){const box=element('div',undefined,'supplier-candidates');const count=r.candidates.length,showTotal=Number.isInteger(r.total_count)&&(r.total_count>count||r.source_complete&&!r.has_more),summary=element('div',`${count}개 후보${showTotal?' / 전체 '+r.total_count+'개':''}${r.has_more||r.source_complete===false?' · 일부 결과 · 검색어/포장으로 좁혀 주세요':''}`, 'candidate-heading');box.append(summary);const list=element('div');const shown=state.shown.get(r.wholesale_id)||20;
- for(const c of r.candidates.slice(0,shown)){
+ for(const [i,c] of r.candidates.slice(0,shown).entries()){
   const row=element('div',undefined,'supplier-candidate');
   const shopSale=state.request.kind==='SALE'&&r.wholesale_id==='THESHOP';
   const soldListing=shopSale&&c.explicit_sold_out;
+  const other=r.other_capsule_counts&&r.alternatives[i];
+  const otherCapsule=!!other;
   const spec=shopSale&&c.raw_spec&&c.raw_spec!=='-'?c.raw_spec:'';
   const metadata=[c.raw_manufacturer,spec,c.raw_pack,c.seller,c.hmp_item_code?'상품코드 '+c.hmp_item_code:'',c.code_fields?.insurance_code].filter(Boolean);
   row.append(element('strong',c.raw_name),element('span',metadata.join(' · '),'candidate-meta'));
   const unit=c.price_unit==='PACK'?' / '+(c.raw_pack||'포장'):c.price_unit==='MINIMUM'?' / 최소단위':' · 가격단위 확인 필요';
   const price=Number.isFinite(c.price)?(soldListing?'품절 표시가 ':'')+c.price.toLocaleString('ko-KR')+'원'+unit:'상세 가격 미확인';
-  const available=c.explicit_sold_out?'품절':c.orderable===true?'주문 가능':c.stock_signal==='ZERO'?
-   (r.zero_stock&&c.evidence?.detail_confirmed?'현재 재고 없음':'현재 재고 없음 · 주문 미확인'):'미확인';
-  row.append(element('span',available+(c.cart_ready&&!c.explicit_sold_out?' · 담기 가능':'')),element('span',price,'candidate-price'));
-  if(soldListing||r.different_pack&&r.alternatives.some(a=>a.name===c.raw_name&&a.pack===c.raw_pack)){
+  const available=otherCapsule&&other.listed?'다른 포장 · 목록만 확인':c.explicit_sold_out?'품절':c.orderable===true?'주문 가능':c.stock_signal==='ZERO'?
+   ((r.zero_stock||other?.zero)&&c.evidence?.detail_confirmed?'현재 재고 없음':'현재 재고 없음 · 주문 미확인'):'미확인';
+  row.append(element('span',available+(c.cart_ready&&!c.explicit_sold_out&&!r.different_pack?' · 담기 가능':'')),element('span',price,'candidate-price'));
+  if(soldListing||otherCapsule||r.different_pack&&r.alternatives.some(a=>a.name===c.raw_name&&a.pack===c.raw_pack)){
    list.append(row);continue;
   }
   const dispensing=state.request.kind==='DISPENSE';
@@ -277,8 +279,7 @@ function displayOffer(r,liveRequest){
   const rows=r.candidates.filter(c=>c.price===r.price&&(!r.selected_source_id||r.selected_source_id===c.source_id)&&
     (!r.confirmed_pack||r.confirmed_pack===c.raw_pack||r.confirmed_pack.endsWith(' · '+c.raw_pack))&&(!r.seller||c.seller===r.seller));
   if(rows.length===1&&rows[0].stock_signal==='ZERO'&&rows[0].supplier===r.wholesale_id&&rows[0].evidence?.fresh_list&&
-     rows[0].evidence.source_consistent&&!rows[0].explicit_sold_out&&rows[0].orderable!==true)
-   {
+     rows[0].evidence.source_consistent&&!rows[0].explicit_sold_out&&rows[0].orderable!==true){
     const verified=liveRequest.kind==='SALE'&&!original?.candidate_filter&&!r.selected_candidate&&r.match_grade==='EXACT'&&
      ['GEOYOUNG','GEOPHARM'].includes(r.wholesale_id)&&rows[0].evidence.detail_confirmed&&r.source_complete===true&&!r.has_more;
     return {...r,zero_stock:!!verified,review_reason:verified?'현재 재고 없음':'현재 재고 없음 · 주문 미확인',
@@ -358,8 +359,8 @@ function render() {
   }else if(!isDispense&&r.different_pack){
    const cell=element('td');
    for(const a of r.alternatives.slice(0,3)){
-    const price=a.price?a.price.toLocaleString('ko-KR')+'원':r.readingBundle===a.pack?'묶음가 조회 중':'가격 미확인';
-    const stock=a.sold?'품절 · ':a.available?'주문 가능 · ':a.price?'주문 미확인 · ':'';
+    const price=a.price?a.price.toLocaleString('ko-KR')+'원':r.readingBundle===a.pack?'묶음가 조회 중':a.listed?'목록에 표시':'가격 미확인';
+    const stock=a.sold?'품절 · ':a.available?'주문 가능 · ':a.zero?'현재 재고 없음 · ':a.price?'주문 미확인 · ':'';
     cell.append(element('span',(a.name?a.name+' · ':'')+a.pack+' · '+stock+price,'pack-offer muted'));
    }
    tr.append(cell);

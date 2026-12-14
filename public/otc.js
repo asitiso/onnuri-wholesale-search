@@ -340,6 +340,36 @@
   }
   return out;
  }
+ // If only other counts were listed, use an explicit ingredient and a
+ // second supplier's verified detail to link the pack selector. Never
+ // use these observations to set the status or price of the requested pack.
+ function capsuleListings(r,rows,eligible,tail){
+  if(!tail||!r.context.manufacturer||r.context.pack.unit!=='캡슐')return r;
+  const listed=new Map(),doses=new Set(),names=new Set(),details=new Set();
+  for(const row of rows){
+   const id=row.wholesale_id;
+   if(row.mode!=='LIVE'||!eligible(id)||row.status!=='MATCH_REVIEW'||row.selected_candidate||row.candidate_offer)continue;
+   for(const c of row.candidates||[]){
+    const hmpList=id==='HMP'&&/^\d{1,18}$/.test(c.source_id||'')&&!c.orderable&&!c.explicit_sold_out&&
+     c.price==null&&c.price_unit==='UNKNOWN'&&!c.seller&&!c.cart_ready;
+    if(c.supplier!==id||(!c.evidence?.fresh_list&&!hmpList)||isBundle(c))continue;
+    const pack=Core.parsePack(key(c.raw_pack)),{found}=dosage(r,c);
+    if(pack.unit!=='캡슐'||!Number.isInteger(pack.quantity)||pack.quantity<1||pack.content||same(pack,r.context.pack)||
+       !/^\d+(?:\.\d+)?(?:mg|mcg)$/.test(found)||!key(c.raw_name).startsWith(tail[1]))continue;
+    const alternate={...r,package_filter:pack,ingredient:tail[2],context:{...r.context,name:tail[1],strength:found}};
+    if(check(alternate,c)?.note!=='')continue;
+    doses.add(found);
+    const verified=trusted(c,id);
+    if(key(c.raw_name).includes('('+tail[2]+')'))names.add(id);
+    if(verified&&c.evidence.detail_confirmed)details.add(id);
+    listed.set(c,{pack:unitKey(pack),price:verified&&priced(c)?c.price:null,listed:!verified,
+     zero:verified&&c.stock_signal==='ZERO',available:verified&&c.orderable===true&&!c.explicit_sold_out,
+     sold:verified&&c.explicit_sold_out===true&&c.orderable!==true});
+   }
+  }
+  if(doses.size!==1||![...names].some(id=>[...details].some(other=>other!==id)))return r;
+  return {...r,otherCapsules:listed};
+ }
  function liveContext(r,rows,eligible=()=>true,selected=false){
   const ctx=r.context;
   if(!selected||r.kind!=='SALE'||!ctx?.name||r.package_filter||r.candidate_filter)return r;
@@ -366,6 +396,7 @@
    }
    if(!tail||found&&c.evidence.detail_confirmed)sources.add(id);
   }
+  if(!sources.size&&tail)return capsuleListings(r,rows,eligible,tail);
   if(!detail||makers.size!==1||doses.size>1)return r;
   if(tail)return ctx.manufacturer&&ingredient&&sources.size>=2&&doses.size===1?test:r;
   if(sources.size<3)return r;
@@ -536,6 +567,11 @@
   if(!related.length){
    const wanted=r.package_filter||r.context.pack;
    if(wanted&&row.candidates.every(c=>c.supplier===id)){
+    if(r.otherCapsules&&row.candidates.every(c=>r.otherCapsules.has(c))){
+     const alternatives=row.candidates.map(c=>r.otherCapsules.get(c));
+     const reason=complete?unitKey(wanted)+' 미조회 · 다른 포장':'일부 목록 · 다른 포장';
+     return {...review(row,reason),different_pack:true,other_capsule_counts:true,alternatives};
+    }
     const liquid=(complete&&liquidCase(r,row,wanted))||liquidPreview(r,row,wanted);
     if(liquid)return liquid;
     const other=row.candidates.map(c=>listedFill(r,c));

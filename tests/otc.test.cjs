@@ -404,3 +404,31 @@ test('단병 검색에서 다른 판매 포장의 원문과 총액을 표시하�
   }
  }
 });
+test('요청 캡슐 수와 다른 목록은 같은 제형·제조사·함량만 안내하고 판매처 정보는 복원하지 않는다',()=>{
+ const q=req('검사 연질캡슐(30C)시험성분');
+ const hmp=sale('검사연질캡슐(시험성분)(PTP) 250mg','10C',{source_product_id:'67890',orderable:null,cart_ready:false,price:null,price_unit:'UNKNOWN',evidence:{}});
+ const shop=sale('검사연질캡슐','10캡슐 (PTP)',{spec:'250밀리그램',orderable:null,cart_ready:false,price:null,price_unit:'UNKNOWN',evidence:{fresh_list:true}});
+ const geo=sale('검사연질캡슐250mg(PTP) 10C 가상제약','10C',{orderable:null,cart_ready:false,stock_signal:'ZERO'});
+ const h=freshResult(q,'HMP',[hmp]),g=freshResult(q,'GEOYOUNG',[geo]);
+ const t=freshResult(q,'THESHOP',[shop,{...shop,pack:'20캡슐 (PTP)'}],false);
+ const resolve=(rows,selected=true)=>rows.map(row=>Otc.resolve(Otc.liveContext(q,rows,()=>true,selected),row));
+ const [hInfo,gInfo,tInfo]=resolve([h,g,t]);
+ for(const row of [hInfo,gInfo,tInfo]){
+  assert.equal(row.different_pack,true);assert.equal(row.status,'MATCH_REVIEW');
+  assert.ok(!row.cart_item&&!row.price&&!row.cart_offers.length);
+  assert.equal(row.alternatives[0].pack,'10캡슐');
+ }
+ assert.equal(hInfo.alternatives[0].price,null);assert.equal(gInfo.alternatives[0].price,1234);assert.equal(gInfo.alternatives[0].zero,true);
+ assert.deepEqual(tInfo.alternatives.map(a=>[a.pack,a.price]),[['10캡슐',null],['20캡슐',null]]);
+ assert.match(tInfo.review_reason,/일부/);
+ assert.ok(!resolve([h,g],false)[0].different_pack);
+ for(const change of [{name:'검사연질캡슐(다른성분)(PTP) 250mg'},{pack:'30C'},{manufacturer:'타사'},{source_product_id:''},{name:'검사경질캡슐(시험성분) 250mg'}]){
+  const row=freshResult(q,'HMP',[{...hmp,...change}]);
+  assert.ok(!resolve([row,g,t])[0].different_pack);
+ }
+ const conflict=freshResult(q,'THESHOP',[{...shop,spec:'500밀리그램'}],false);
+ assert.ok(resolve([h,g,conflict]).every(r=>!r.different_pack));
+ const mix=freshResult(q,'THESHOP',[shop,{...shop,pack:'30캡슐 (PTP)'}],false);
+ assert.ok(!resolve([h,g,mix])[2].different_pack);
+ assert.ok(!resolve([h,{...g,mode:'MOCK'},t])[0].different_pack);
+});
