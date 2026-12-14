@@ -51,6 +51,29 @@ function meta(p){return p.type==='SALE'?`판매약 · ${p.pack?packLabel(p.pack)
 function showRecent(){const box=$('recent-items');box.replaceChildren();for(const id of recent){const p=state.products.find(p=>p.id===id);if(!p)continue;const b=element('button',p.name);b.onclick=()=>select(p);box.append(b);}}
 function suggestions(){const box=$('candidates');box.replaceChildren();const r=Engine.search(state.products,$('query').value);if($('query').value&&!r.length)box.append(element('p','목록에 없는 약도 검색 버튼 또는 Enter로 8개 도매에서 찾을 수 있습니다.','muted'));for(const item of r){const b=element('button',item.product.name,'candidate');b.append(element('span',(item.suggestion?'오타 후보 · ':'')+meta(item.product),'meta'));b.onclick=()=>select(item.product);box.append(b);}}
 function packLabel(pack){return (pack.content?pack.content+' × ':'')+pack.quantity+pack.unit;}
+// Show one common choice per pack. A click always starts a new live search.
+function showPackChoices(rows){
+ const r=state.request,box=$('pack-choices');
+ if(!box)return;
+ box.hidden=true;box.replaceChildren();
+ if(r.kind!=='SALE'||r.context?.pack||!r.context?.manufacturer||r.package_filter||r.candidate_filter||!state.selected)return;
+ const options=new Map();
+ for(const row of rows)for(const p of row.pack_choices||[])options.set(packLabel(p),p);
+ if(!options.size)return;
+ box.hidden=false;
+ box.append(element('span','도매에서 찾은 포장'));
+ for(const [name,p] of [...options].sort(([a],[b])=>a.localeCompare(b,'ko',{numeric:true})).slice(0,10)){
+  const choice=element('button',name);choice.type='button';
+  choice.title='이 포장으로 8곳 다시 조회';
+  choice.onclick=()=>{
+   if(state.request!==r)return;
+   const next=Core.normalizeRequest({...r,context:{...r.context,pack:p},attempt:crypto.randomUUID()});
+   begin(next);
+   $('identity').textContent='판매약 · 선택 포장 '+name;
+  };
+  box.append(choice);
+ }
+}
 function updateTiming(rows,loading) {
  if(!liveTiming || !rows.length)return;
  const now=(monotonicNow()-liveTiming.start)/1000;
@@ -100,7 +123,8 @@ function connect(request,supplier){
    }
    const timer=setTimeout(()=>{if(state.attempts.get(s.id)===request.attempt&&state.results.get(s.id)?.status==='LOADING'){state.results.set(s.id,{wholesale_id:s.id,name:s.name,status:'TIMEOUT',mode:'LIVE'});render();}},65000);
    state.streams.push({close:()=>clearTimeout(timer)});
-   document.dispatchEvent(new CustomEvent('onnuri-search',{detail:JSON.stringify({supplier:s.id,request})}));
+   const lookup=extensionAtLeast(9,7)||!globalThis.Otc?request:Otc.legacyLookup(request,s.id);
+   document.dispatchEvent(new CustomEvent('onnuri-search',{detail:JSON.stringify({supplier:s.id,request:lookup})}));
   }
   render();return;
  }
@@ -192,6 +216,7 @@ function render() {
  const request=state.request, isDispense=request.kind==='DISPENSE';
  const observations=[...state.results.values()];
  const rows=Core.corroborateSaleRows(request,observations,id=>!state.requests.get(id)?.candidate_filter).map(displayOffer);
+ showPackChoices(rows);
  const comparable=rows.filter(r=>r.mode===(mock?'MOCK':'LIVE')&&r.status==='AVAILABLE'&&r.match_grade==='EXACT'&&Number.isFinite(r.price)&&r.price>0);
  // Only the same selected PMIT package can contribute to a cross-supplier comparison.
  const canCompare=request.kind==='SALE' && !!(request.package_filter||request.context?.pack) && comparable.length>=2 &&
@@ -211,8 +236,8 @@ function render() {
    if(stages[r.search_stage])status='응답 지연 · '+stages[r.search_stage];
   }
   if(r.error_category==='CHROME_BRIDGE_NOT_CONNECTED')status='미확인 · Chrome 연결 필요';
-  if(hosted&&r.wholesale_id==='THESHOP'&&!extensionAtLeast(9,6)&&request.kind==='SALE'&&
-     (r.status==='TIMEOUT'&&r.search_stage==='OFFER'||r.status==='FETCH_FAILED'))status+=' · 확장 0.9.6에서 판매 포장 재조회';
+  if(hosted&&r.wholesale_id==='THESHOP'&&!extensionAtLeast(9,7)&&request.kind==='SALE'&&
+     (r.status==='TIMEOUT'&&r.search_stage==='OFFER'||r.status==='FETCH_FAILED'))status+=' · 확장 0.9.7에서 포장 재조회';
   if(r.status==='MATCH_REVIEW')status='미확인 · 상품 선택';
   if(r.review_reason)status=r.review_reason;
   if(r.wholesale_id==='SEHWA'&&r.status==='LOGIN_REQUIRED')status='로그인 또는 세화 의약품 주문 화면 열기';
@@ -449,7 +474,7 @@ document.addEventListener?.('onnuri-channel',event=>{
  const wasOnline=Object.values(pcChannels).includes('CHROME_CONNECTED');
  pcChannels=value.channels;setupControls();
  const onlineCount=Object.values(pcChannels).filter(x=>x==='CHROME_CONNECTED').length;
- $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(installed()?' · 사용 중인 확장 '+document.documentElement.dataset.onnuriExtension:'')+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,6)?' · 더샵 판매약의 규격·판매처까지 확인하려면 확장을 0.9.6으로 갱신하세요.':'');
+ $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(installed()?' · 사용 중인 확장 '+document.documentElement.dataset.onnuriExtension:'')+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,7)?' · 더샵 중복 규격과 시럽 묶음은 확장 0.9.7로 갱신하세요.':'');
  if(hosted)$('device-connect').textContent=value.enabled?(onlineCount===8?'연결 다시 확인':'남은 '+(8-onlineCount)+'곳 접근 허용'):'8개 도매 연결';
  if(hosted&&setupArmed&&!value.enabled){document.dispatchEvent(new Event('onnuri-resume-install'));return;}
  if(value.enabled&&onlineCount)armSetup(false);

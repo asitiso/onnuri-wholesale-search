@@ -41,7 +41,7 @@ async function readTheShopResults(query, request, deadline) {
     const optionTitle=option=>text(part(option.closest('[class*="item_inner__"]'),'item_title')?.querySelector('strong'));
     const optionParts=option=>{
       const shown=text(part(option,'item_name'));
-      const tail=shown.match(/(?:^|\s)(\d+(?:\.\d+)?\s*(?:정|캡슐|포|병|매|개|관|T|C|EA|ml|밀리리터|g))\s*(?:\([^()]*\))?$/i);
+      const tail=shown.match(/(?:^|\s)(\d+(?:\.\d+)?\s*(?:정|캡슐|포|병|매|개|관|T|C|EA|ml|밀리리터|g|그램|시럽(?=\s*\(포\))))\s*(?:\([^()]*\))?$/i);
       return tail?{pack:shown.slice(tail.index).trim(),spec:shown.slice(0,tail.index).trim()}:null;
     };
     const narrow=wanted?options.filter(o=>{
@@ -60,14 +60,25 @@ async function readTheShopResults(query, request, deadline) {
       const title=text(part(option.closest('[class*="item_inner__"]'),'item_title')?.querySelector('strong'));
       return title && normalized(request.context?.name||query).startsWith(normalized(title));
     });
-    const first=narrow?.length===1?narrow[0]:named?.length===1?named[0]:previous||(!wanted&&options.length===1?options[0]:null);
+    const choiceKey=option=>normalized(optionTitle(option))+'|'+normalized(text(part(option,'item_name')));
+    const listedSold=option=>/(?:^|\s)품절(?:\s|$)/.test(text(option));
+    // A supplier can repeat the very same option for a discontinued listing.
+    // Select a sole live option only within one title, spec, pack and maker.
+    // The listing price is never used. The changed detail below is authoritative.
+    const duplicateChoice=()=>{
+      if(request.kind!=='SALE'||!named||named.length<2||new Set(named.map(choiceKey)).size!==1)return null;
+      const maker=ProductCore.saleMaker(request.context?.manufacturer);
+      if(!maker||named.some(o=>ProductCore.saleMaker(text(part(o.closest('[class*="item_inner__"]'),'item_sub_name')))!==maker))return null;
+      const live=named.filter(o=>!listedSold(o));
+      return live.length===1?live[0]:null;
+    };
+    const first=narrow?.length===1?narrow[0]:named?.length===1?named[0]:duplicateChoice()||previous||(!wanted&&options.length===1?options[0]:null);
     if(request.kind==='SALE'&&narrow&&!narrow.length&&options.every(o=>optionParts(o)&&optionTitle(o))){
       const rows=options.slice(0,100).map(o=>({...optionParts(o),name:optionTitle(o),
         manufacturer:text(part(o.closest('[class*="item_inner__"]'),'item_sub_name')),evidence:{fresh_list:true}}));
       return {status:'OK',rows,source_complete:false,has_more:true};
     }
     if(!first || (wanted && !narrow.includes(first)))return fail('FETCH_FAILED');
-    const choiceKey=option=>normalized(optionTitle(option))+'|'+normalized(text(part(option,'item_name')));
     const targets=[first],keys=new Set([choiceKey(first)]);
     if(byCode&&!wanted){
       for(const option of options){
@@ -139,7 +150,7 @@ async function readTheShopResults(query, request, deadline) {
       }
     }
     const allSold=request.kind==='SALE'&&narrow?.length>0&&collected.length>0&&collected.every(row=>row.explicit_sold_out)&&
-      narrow.every(option=>choiceKey(option)===choiceKey(first)&&/(?:^|\s)품절(?:\s|$)/.test(text(option)));
+      narrow.every(option=>choiceKey(option)===choiceKey(first)&&listedSold(option));
     return collected.length?{status:'OK',rows:collected,source_complete:false,has_more:true,
       ...(allSold?{availability_basis:'ALL_LISTED_OPTIONS_SOLD'}:{})}:fail('TIMEOUT');
   }catch(error){return fail(['TIMEOUT','CANCELLED'].includes(error.message)?error.message:'FETCH_FAILED');}

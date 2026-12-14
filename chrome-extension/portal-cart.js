@@ -73,6 +73,7 @@ var PortalCart=(()=>{
   }else if(id==='THESHOP'){
    const facts=new Map(all(part(document,'search-product_txt_box'),'dt').map(dt=>[tx(dt),tx(dt.nextElementSibling)]));
    const name=tx(part(document,'search-product_tit_box')?.querySelector('h2')),spec=facts.get('규격');
+   if(t.spec&&!same(t.spec,spec))return null;
    const drugCode=t.insurance_code&&t.insurance_code===facts.get('보험코드');
    if(t.insurance_code&&!drugCode||!same(facts.get('단위'),t.pack)||!same(facts.get('제조사'),t.manufacturer))return null;
    if(!same(name,t.name)&&!(drugCode&&name&&spec&&same(name+spec,t.name)))return null;
@@ -93,6 +94,7 @@ var PortalCart=(()=>{
    const normal=value=>norm(value).replace(/밀리그[램람]/g,'mg');
    const options=all(document,'[class*="item_result_opt__"]').filter(option=>{
     const group=option.closest('[class*="item_inner__"]');
+    if(t.spec&&normal(tx(part(option,'item_name')))!==normal(t.spec+t.pack))return false;
     return enabled(option)&&normal(tx(part(group,'item_title')?.querySelector('strong')))===normal(t.list_name||t.name)&&
      tx(part(option,'item_name')).split(/\s+/).some((_word,i,words)=>normal(words.slice(i).join(' '))===normal(t.pack));
    });
@@ -155,6 +157,10 @@ var PortalCart=(()=>{
     continue;
    }
    if(line.pack && !same(line.pack,t.pack))continue;
+   if(t.spec&&'spec' in line){
+    if(!line.spec)return null;
+    if(!same(line.spec,t.spec))continue;
+   }
    if(line.maker && !same(line.maker,t.manufacturer))continue;
    if(line.seller && !same(line.seller,t.seller))continue;
    const qty=money(line.qty);
@@ -189,9 +195,9 @@ var PortalCart=(()=>{
     if(!lines.length)return null;
     for(const line of lines){
      const item=part(line,'cart_item_name'),facts=all(part(item,'cart_txt'),'span');
-     const pack=tx(facts[1]).split('/').at(-1),qty=part(line,'cart_quantity')?.querySelector('input[type=text]')?.value;
+     const parts=tx(facts[1]).split('/'),pack=parts.pop(),spec=parts.join('/'),qty=part(line,'cart_quantity')?.querySelector('input[type=text]')?.value;
      if(!item||facts.length!==2||!qty)return null;
-     matches.push({name:tx(part(item,'cart_tit')),maker:tx(facts[0]),pack,qty,unit:tx(part(part(line,'cart_unitprice'),'cart_tt_md')),seller});
+     matches.push({name:tx(part(item,'cart_tit')),maker:tx(facts[0]),pack,spec,qty,unit:tx(part(part(line,'cart_unitprice'),'cart_tt_md')),seller});
     }
    }
    return totals(matches,t,sections.length>0||/장바구니(?:가|에).{0,20}(?:비어|없습니다)/.test(tx(document.body)));

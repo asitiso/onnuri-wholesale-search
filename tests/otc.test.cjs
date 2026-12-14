@@ -60,6 +60,12 @@ test('시럽의 1포 용량과 외부 판매 단위를 독립 대조하고 묶�
   const r=assess(target,[sale(name,pack)]);assert.ok(!r.price&&!r.cart_item,name+pack);
  }
 });
+test('공급사 옵션 선택 전에 낱포 용량과 포 수를 서로 다른 필드에서 확인한다',()=>{
+ const wanted={quantity:6,unit:'포',content:'10ml'};
+ assert.ok(Core.salePackMatches(wanted,{name:'가상시럽 10mL',pack:'6P'}));
+ assert.ok(Core.salePackMatches(wanted,{name:'가상시럽',spec:'10밀리리터',pack:'6시럽 (포)'}));
+ for(const row of [{pack:'6시럽 (포)'},{pack:'6P',name:'가상시럽 20ml'},{pack:'6P',spec:'5밀리리터'},{pack:'10ml*6P',name:'가상시럽20ml'},{pack:'6P*2EA',name:'가상시럽10ml'}])assert.ok(!Core.salePackMatches(wanted,row));
+});
 test('표시 차이를 허용해도 브랜드·함량·판본·제조사와 목록 근거는 보존한다',()=>{
  const target='시험6프로 10정';
  for(const label of ['시험6프로정(RENEWAL)','시험6프로(안전캡)(PTP)','시험6프로안전캡','시험6프로(신포장) 10T 가상제약']){
@@ -113,4 +119,41 @@ test('공개 목록 전체를 판매·조제 구분과 ID를 유지하며 검색
   if(p.type==='DISPENSE')assert.deepEqual(r,Core.fromProduct(item,meta));
   else {assert.equal(r.context.name,item.name);assert.ok(!('internal_code' in r.context));}
  }
+});
+test('기존 확장에 분리 표기를 요청해도 원래 내용량으로 최종 검증한다',()=>{
+ const r=req('시험키즈시럽(10ml*6포)'),id='HMP',lookup=Otc.legacyLookup(r,id);
+ assert.equal(r.context.pack.content,'10ml');assert.equal(lookup.context.pack.content,undefined);
+ assert.equal(Otc.legacyLookup(r,'THESHOP').context.pack,undefined);
+ assert.equal(Otc.legacyLookup(r,'BOKSAN'),r);
+ for(const n of [5,10]){
+  const c=sale('시험키즈시럽 '+n+'ml','6P',{seller:'예시',source_product_id:'501'});
+  const out=Core.selectResult(lookup,id,{status:'OK',source_complete:true,rows:[c]});
+  const result=Otc.resolve(r,{...out,wholesale_id:id,mode:'LIVE'});
+  assert.equal(!!result.cart_item,n===10);
+ }
+ const matches=[sale('시험키즈시럽','6시럽 (포)',{spec:'10밀리리터',seller:'가상 판매처',min_order:3})];
+ const found=assess(r.context.name,matches,'THESHOP',false);
+ assert.equal(found.status,'AVAILABLE');assert.equal(found.cart_item.spec,'10밀리리터');
+ assert.equal(found.cart_item.min_order,3);assert.equal(found.confirmed_pack,'10밀리리터 · 6시럽 (포)');
+});
+test('일부 목록의 명시적 품절과 판매처 재고 불명은 분리한다',()=>{
+ const q=req('시험키즈시럽(10ml*6포)');
+ const c=Core.candidate('THESHOP',sale('시험키즈시럽','6시럽 (포)',{spec:'10밀리리터',orderable:null,explicit_sold_out:true,seller:'판매처'}));
+ const row={status:'MATCH_REVIEW',mode:'LIVE',wholesale_id:'THESHOP',candidates:[c],source_complete:false,has_more:true};
+ assert.equal(Otc.resolve(q,row).status,'MATCH_REVIEW');
+ const sold=Otc.resolve(q,{...row,availability_basis:'ALL_LISTED_OPTIONS_SOLD'});
+ assert.equal(sold.status,'SOLD_OUT');assert.equal(sold.price,null);assert.equal(sold.cart_item,null);
+ const stale={...c,evidence:{...fresh,source_consistent:false}};
+ const review=Otc.resolve(q,{...row,candidates:[stale]});
+ assert.ok(!review.price&&!review.cart_item&&!review.preview?.length);
+});
+test('잘린 목록, 중복 후보, 포장·제조사가 모호한 품목은 자동 확정하지 않는다',()=>{
+ const q=req('검사정 10정');
+ const c=Core.candidate('BAEKJE',sale('검사정(안전캡)','10T'));
+ const row={status:'MATCH_REVIEW',mode:'LIVE',wholesale_id:'BAEKJE',candidates:[c],source_complete:false,has_more:true,total_count:2};
+ for(const r of [row,{...row,source_complete:true,has_more:false},{...row,candidates:[c,c]}]){
+  const out=Otc.resolve(q,r);assert.ok(!out.cart_item&&!out.price);
+ }
+ const noPack=assess('가상연고',[sale('가상연고','1EA'),sale('가상연고','15g',{manufacturer:'다른회사'})]);
+ assert.ok(!noPack.pack_choices?.length);
 });

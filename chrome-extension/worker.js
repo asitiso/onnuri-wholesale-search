@@ -351,7 +351,11 @@ function boundedPageQuery(tab,query,deadline,func,supplier,extra=[]){
     if(owner.cancelled||running.get(supplier)!==owner)throw failure('CANCELLED');
     if(Date.now()>=deadline)throw failure('TIMEOUT');
    }
-   if(!keepGeopharm&&!keepBaekje&&!keepSamwon){if(supplier==='BAEKJE')await resetBaekjeTab(tab.id,owner,deadline);else await resetTab(tab.id);}
+   if(supplier==='SEHWA'&&new URL(tab.url).origin===suppliers.SEHWA.origin&&new URL(tab.url).pathname==='/contents/main/main.asp'){
+    const current=await chrome.tabs.get(tab.id);
+    if(settled||owner?.cancelled||running.get(supplier)!==owner||current.url!==tab.url)throw failure('CANCELLED');
+    await navigate(tab.id,()=>chrome.tabs.update(tab.id,{url:suppliers.SEHWA.url}),deadline,owner);
+   }else if(!keepGeopharm&&!keepBaekje&&!keepSamwon){if(supplier==='BAEKJE')await resetBaekjeTab(tab.id,owner,deadline);else await resetTab(tab.id);}
    if(settled||Date.now()>=deadline)throw failure('TIMEOUT');
    diagnosticStage='INJECT';
    if(supplier==='SAMWON'&&owner)owner.samwonTrace={stage:'INJECT',mask:0,count:0};

@@ -96,7 +96,19 @@
   const labelAmounts=[...name.matchAll(/(\d+(?:\.\d+)?)\s*(밀리리터|ml|그램|g|캡슐|캅셀|정|병|매|개|포|ea|t|c|p)(?![a-z])/gi)];
   const countUnit=u=>u.toLowerCase()==='ea'?'개':unit(u);
   if(labelAmounts.some(([,n,u])=>countUnit(u)===wanted.unit&&Number(n)!==wanted.quantity))return false;
-  if(!measured)return packEqual(wanted,row.package||parsePack(raw));
+  if(!measured){
+   const pkg=/^\s*\d+\s*시럽\s*\(포\)\s*$/.test(raw)?parsePack(raw.replace(/시럽\s*\(포\)/,'포')):row.package||parsePack(raw);
+   if(!wanted.content||!/^\d+(?:\.\d+)?(?:ml|g)$/.test(wanted.content))return packEqual(wanted,pkg);
+   if(!pkg||pkg.quantity!==wanted.quantity||pkg.unit!==wanted.unit||/묶음|세트|\+/.test(raw))return false;
+   const fills=labelAmounts.filter(([,n,u])=>['ml','g'].includes(countUnit(u))).map(([,n,u])=>Number(n)+countUnit(u));
+   if(pkg.content)fills.push(pkg.content);
+   if(spec&&spec!=='-'){
+    const fill=parsePack(spec);
+    if(!fill?.quantity||fill.content||!['ml','g'].includes(fill.unit))return false;
+    fills.push(fill.quantity+fill.unit);
+   }
+   return fills.length>0&&fills.every(value=>value===wanted.content);
+  }
   if(labelAmounts.some(([,n,u])=>!['g','ml'].includes(countUnit(u))&&Number(n)!==1))return false;
   if(!amountIsSingle(raw))return false;
   const value=compact(raw).replace(/\/(?:병|관)$/,'');
@@ -199,6 +211,7 @@
   if(!c?.orderable||c.explicit_sold_out||c.price_unit!=='PACK'||c.price===null||!c.evidence.fresh_list||!c.evidence.source_consistent)return null;
   return {name:c.raw_name,pack:c.raw_pack,manufacturer:c.raw_manufacturer,price:c.price,seller:c.seller,source_id:c.source_id||c.code_fields.local_code||null,
    ...(c.supplier==='THESHOP'&&c.list_name?{list_name:c.list_name}:{}),
+   ...(c.supplier==='THESHOP'&&c.raw_spec&&c.raw_spec!=='-'?{spec:c.raw_spec}:{}),
    ...(c.supplier==='THESHOP'&&c.code_fields?.insurance_code?{insurance_code:c.code_fields.insurance_code}:{}),
    ...(c.min_order>1?{min_order:c.min_order}:{}),...(c.order_step>1?{order_step:c.order_step}:{})};
  }
