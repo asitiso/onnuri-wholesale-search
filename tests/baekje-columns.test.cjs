@@ -8,7 +8,7 @@ const cart=fs.readFileSync('chrome-extension/cart-page.js','utf8');
 const first=['보험코드arrow_upward','품목arrow_upward','규격','제약회사arrow_upward','단가','재고','수량','담기','반품','이력arrow_upward','관심arrow_upward'];
 const last=['보험코드','품목','규격','수량','담기','재고','제약회사','단가','반품','이력','관심'];
 const target={name:'예시캡슐',manufacturer:'시험제약',pack:'10C',price:1240};
-function fixture(labels,{empty=false,stock='150',mutate=false}={}){
+function fixture(labels,{empty=false,stock='150',mutate=false,placeholder='품목명/보험코드 입력'}={}){
  let now=0,rows=[],added=0,clicks=0,onLoading;
  class Input{get value(){return this.v||'';}set value(v){this.v=v;}focus(){}dispatchEvent(){if(mutate)cells[labels.indexOf('단가')].innerText='2,250';}getClientRects(){return [1];}}
  const field=new Input(),quantity=new Input();
@@ -30,7 +30,7 @@ function fixture(labels,{empty=false,stock='150',mutate=false}={}){
  const button={innerText:'검색',classList:{contains:()=>false},querySelector:()=>null,click(){
   this.disabled=true;onLoading();rows=empty?[]:[item];table.innerText=head.innerText+(empty?' 검색된 결과가 없습니다.':' 예시캡슐 1,240');
  }};
- const document={querySelector:sel=>sel==='.tbl_cart table'?basket:sel.startsWith('input[placeholder')?field:null,
+ const document={querySelector:sel=>sel==='.tbl_cart table'?basket:sel.includes('input[placeholder="'+placeholder+'"]')?field:null,
   querySelectorAll:sel=>sel==='button'?[button]:sel==='table'?[table]:[]};
  const ctx=vm.createContext({document,ProductCore:core,HTMLInputElement:Input,location:{origin:'https://ibjp.co.kr',pathname:'/dist/comOrd'},
   __centralSearchJob:{id:'case'},Date:{now:()=>now},MutationObserver:class{
@@ -43,12 +43,13 @@ function fixture(labels,{empty=false,stock='150',mutate=false}={}){
 }
 test('백제 단가 열이 앞뒤로 바뀌어도 같은 상품·제약회사·가격과 명시 품절을 읽는다',async()=>{
  for(const headers of [first,last]){
-  const r=await fixture(headers).run();
+  const placeholder=headers===first?'품목명 / 성분명 / 보험코드 입력':'품목명/보험코드 입력';
+  const r=await fixture(headers,{placeholder}).run();
   assert.equal(r.status,'OK');assert.equal(r.rows[0].price,'1,240');assert.equal(r.rows[0].manufacturer,'시험제약');
   assert.equal(r.rows[0].name,'예시캡슐');assert.equal(r.rows[0].pack,'10C');assert.equal(r.rows[0].cart_ready,true);
   const sold=await fixture(headers,{stock:'품절'}).run();
   assert.equal(sold.rows[0].explicit_sold_out,true);assert.equal(sold.rows[0].cart_ready,false);
-  const blank=await fixture(headers,{empty:true}).run();
+  const blank=await fixture(headers,{empty:true,placeholder}).run();
   assert.equal(blank.status,'NO_RESULT');assert.equal(blank.source_complete,true);assert.equal(blank.rows.length,0);
  }
 });

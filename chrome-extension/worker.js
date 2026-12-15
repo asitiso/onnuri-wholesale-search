@@ -76,7 +76,7 @@ async function searchPage(query,deadline=Date.now()+25000,prepared=false,expecte
  // Wait for the observed controls; never treat missing UI as an empty result.
  do{
   if(cancelled())return fail('CANCELLED','CANCELLED');if(Date.now()>=deadline)return fail('TIMEOUT','DEADLINE');
-  field=document.querySelector('input[placeholder="품목명/보험코드 입력"]');
+  field=document.querySelector('input[placeholder="품목명/보험코드 입력"], input[placeholder="품목명 / 성분명 / 보험코드 입력"]');
   if(!field&&document.querySelector('input[type="password"]'))return fail('LOGIN_REQUIRED','LOGIN_REQUIRED');
   button=[...document.querySelectorAll('button')].find(b=>b.innerText.trim()==='검색');
   table=[...document.querySelectorAll('table')].find(t=>{const row=t.querySelector('tr');return row?.innerText.includes('보험코드')&&row?.innerText.includes('단가');});
