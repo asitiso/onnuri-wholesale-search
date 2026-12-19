@@ -9,16 +9,23 @@ for(const [id,path,formId,pw,user,button,label] of [
  ['BAEKJE','/dist/login',null,'','input[placeholder*="아이디"]','button','로그인']
 ]){
  test(id+' official control and verification challenge',()=>{
-  let clicks=0,otp=false;
+  let clicks=0,enters=0,otp=false;
   class Input{
    getClientRects(){return [1]}
-   dispatchEvent(){}
+   dispatchEvent(event){
+    if(event.type==='keypress'){
+     assert.equal(this,pass);
+     assert.equal(event.keyCode,13);
+     assert.equal(event.bubbles,true);
+     enters++;
+    }
+   }
    set value(v){this.v=v}
    get value(){return this.v}
   }
   const name=new Input(),pass=new Input();
   const submit=Object.assign(new Input(),{innerText:label,getAttribute:()=>null,click(){clicks++}});
-  const document={querySelectorAll(s){
+  const document={readyState:"complete",querySelectorAll(s){
    if(s==='input[type=password]')return [pass];
    if(s.includes('one-time-code'))return otp?[new Input()]:[];
    return s===user?[name]:s===button?[submit]:[];
@@ -26,7 +33,7 @@ for(const [id,path,formId,pw,user,button,label] of [
   pass.id=pw;
   if(formId)pass.form={id:formId,...document};
   const top={},location={pathname:path};
-  const ctx=vm.createContext({top,self:top,location,document,HTMLInputElement:Input,Event:class{}});
+  const ctx=vm.createContext({top,self:top,location,document,HTMLInputElement:Input,Event:class{},KeyboardEvent:class{constructor(type,data){this.type=type;Object.assign(this,data)}}});
   vm.runInContext(code,ctx);
   const origin=location.origin=vm.runInContext('loginOrigins.'+id,ctx);
   assert.equal(ctx.officialLogin(origin,null),'ready');
@@ -39,7 +46,8 @@ for(const [id,path,formId,pw,user,button,label] of [
   assert.equal(ctx.officialLogin(origin,account),'submitted');
   assert.equal(name.value,id==='GEOPHARM'?'TESTID':'testId');
   assert.equal(pass.value,'synthetic');
-  assert.equal(clicks,1);
+  assert.equal(clicks,id==='HMP'?0:1);
+  assert.equal(enters,id==='HMP'?1:0);
  });
 }
 test('delayed login, navigation, then cooldown',async()=>{

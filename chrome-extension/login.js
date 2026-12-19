@@ -31,7 +31,7 @@ function officialLogin(origin,account){
   userSelector='#user_id';
   buttonSelector='input[type=submit]';
  }else if(hmp){
-  if(password.id!=='memPw'||form?.id!=='loginForm')return 'manual';
+  if(document.readyState!=='complete'||password.id!=='memPw'||form?.id!=='loginForm')return 'manual';
   userSelector='#memId';
   buttonSelector='a[href="javascript:login.login();"]';
  }
@@ -56,7 +56,13 @@ function officialLogin(origin,account){
   node.dispatchEvent(new Event('change',{bubbles:true}));
  }
  if(fields[0].value!==user||password.value!==account.password)return 'manual';
- button.click();
+ if(hmp){
+  // HMP binds its login handler to keypress on memPw. Trigger that handler
+  // once instead of navigating a javascript: link from the isolated world.
+  password.dispatchEvent(new KeyboardEvent('keypress',{
+   key:'Enter',code:'Enter',keyCode:13,which:13,charCode:13,bubbles:true,cancelable:true
+  }));
+ }else button.click();
  return 'submitted';
 }
 
@@ -108,16 +114,28 @@ async function submitDeviceLogin(id){
   if(!current()){await chrome.storage.local.remove(marker);return false;}
   const [sent]=await chrome.scripting.executeScript({target:{tabId,documentIds:[documentId]},func:officialLogin,args:[origin,account]});
   if(sent?.result==='manual'){await chrome.storage.local.remove(marker);return stop('MANUAL');}
-  for(let i=0;i<18&&current();i++){
+  const polls=id==='HMP'?35:18;
+  let lastState;
+  for(let i=0;i<polls&&current();i++){
    await pause(400);
    try{
     const [state]=await chrome.scripting.executeScript({target,func:()=>{
+     if(location.origin==='https://www.hmpmall.co.kr'){
+      if(/changePassword|drmntRelease|memberPolicy|verify|otp|captcha/i.test(location.pathname))return 'VERIFY';
+      if([...document.querySelectorAll('input[autocomplete=one-time-code],iframe[src*="captcha"]')].some(e=>e.getClientRects().length))return 'VERIFY';
+      if(location.pathname==='/login.do')return 'HMP_LOGIN';
+      if(document.readyState!=='complete')return false;
+      return location.pathname==='/home.do'||location.pathname==='/newhos_home.do'||document.body.innerText.includes('로그아웃');
+     }
      const prompt=[...document.querySelectorAll('input[type=password],input[autocomplete=one-time-code],iframe[src*="captcha"]')].some(e=>e.getClientRects().length);
      return document.readyState==='complete'&&!prompt&&!/login|verify|captcha|authenticat|(?:^|\/)otp/i.test(location.pathname);
     }});
-    if(state?.result===true)return current();
+    lastState=state?.result;
+    if(lastState==='VERIFY')return stop('VERIFY');
+    if(lastState===true)return current();
    }catch{/* The old document can disappear during navigation. */}
   }
+  if(lastState==='HMP_LOGIN')return stop('HMP_LOGIN');
  }catch{return stop('ERROR');}
  return stop('VERIFY');
 }

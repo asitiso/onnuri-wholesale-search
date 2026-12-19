@@ -374,7 +374,7 @@ function render() {
   if(r.review_reason)status=r.review_reason;
   if(r.error_category==='ACTIVE_CART')status='도매몰에서 주문 화면 확인';
   if(r.status==='LOGIN_REQUIRED'&&r.loginReason){
-   const reasons={WAIT:'로그인 재시도 대기 · 최대 5분',UNSAVED:'이 Chrome에 계정 미등록',FORM:'로그인 화면 확인 필요',MANUAL:'입력된 계정 확인 필요',ERROR:'자동 로그인 실행 오류',VERIFY:'로그인 결과·추가 인증 확인'};
+   const reasons={HMP_LOGIN:'HMP 로그인 화면 유지 · 도매몰 안내 확인',WAIT:'로그인 재시도 대기 · 최대 5분',UNSAVED:'이 Chrome에 계정 미등록',FORM:'로그인 화면 확인 필요',MANUAL:'입력된 계정 확인 필요',ERROR:'자동 로그인 실행 오류',VERIFY:'로그인 결과·추가 인증 확인'};
    if(Object.hasOwn(reasons,r.loginReason))status=reasons[r.loginReason];
   }
   if(r.wholesale_id==='SEHWA'&&r.status==='LOGIN_REQUIRED'&&!r.loginReason)status='로그인 또는 세화 의약품 주문 화면 열기';
@@ -705,7 +705,7 @@ document.addEventListener?.('onnuri-channel',event=>{
  const wasOnline=Object.values(pcChannels).includes('CHROME_CONNECTED');
  pcChannels=value.channels;setupControls();
  const onlineCount=Object.values(pcChannels).filter(x=>x==='CHROME_CONNECTED').length;
- $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(installed()?' · 사용 중인 확장 '+document.documentElement.dataset.onnuriExtension:'')+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,14)?' · 기존 탭 재사용과 자동 로그인 개선을 적용하려면 확장 0.9.14로 갱신하세요.':'');
+ $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(installed()?' · 사용 중인 확장 '+document.documentElement.dataset.onnuriExtension:'')+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,15)?' · HMP 로그인 개선을 적용하려면 확장 0.9.15로 갱신하세요.':'');
  if(hosted)$('device-connect').textContent=value.enabled?(onlineCount===8?'연결 다시 확인':'남은 '+(8-onlineCount)+'곳 접근 허용'):'8개 도매 연결';
  if(hosted&&setupArmed&&!value.enabled){document.dispatchEvent(new Event('onnuri-resume-install'));return;}
  if(value.enabled&&onlineCount)armSetup(false);
