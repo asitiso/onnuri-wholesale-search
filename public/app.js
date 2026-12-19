@@ -372,7 +372,12 @@ function render() {
      request.kind==='SALE'&&r.status==='TIMEOUT'&&r.search_stage==='OFFER')status+=' · 확장 0.9.9에서 수출명 표기 지원';
   if(r.status==='MATCH_REVIEW')status='미확인 · 상품 선택';
   if(r.review_reason)status=r.review_reason;
-  if(r.wholesale_id==='SEHWA'&&r.status==='LOGIN_REQUIRED')status='로그인 또는 세화 의약품 주문 화면 열기';
+  if(r.error_category==='ACTIVE_CART')status='도매몰에서 주문 화면 확인';
+  if(r.status==='LOGIN_REQUIRED'&&r.loginReason){
+   const reasons={WAIT:'로그인 재시도 대기 · 최대 5분',UNSAVED:'이 Chrome에 계정 미등록',FORM:'로그인 화면 확인 필요',MANUAL:'입력된 계정 확인 필요',ERROR:'자동 로그인 실행 오류',VERIFY:'로그인 결과·추가 인증 확인'};
+   if(Object.hasOwn(reasons,r.loginReason))status=reasons[r.loginReason];
+  }
+  if(r.wholesale_id==='SEHWA'&&r.status==='LOGIN_REQUIRED'&&!r.loginReason)status='로그인 또는 세화 의약품 주문 화면 열기';
   if(r.candidate_offer)status='선택 후보 · '+(r.candidate_offer.status==='AVAILABLE'?'주문 가능':r.candidate_offer.status==='SOLD_OUT'?'품절':r.candidate_offer.stock_signal==='ZERO'?'현재 재고 없음 · 주문 미확인':'가격 확인');
   if(r.availability_basis==='EMPTY_SEARCH_RULE')status='검색 결과 없음 · 주문 여부 미확인';
   tr.append(name,element('td',(mock?'모의 · ':'')+status,r.status==='AVAILABLE'?'available':r.status==='SOLD_OUT'&&r.availability_basis!=='EMPTY_SEARCH_RULE'?'sold-out':'muted'));
@@ -700,7 +705,7 @@ document.addEventListener?.('onnuri-channel',event=>{
  const wasOnline=Object.values(pcChannels).includes('CHROME_CONNECTED');
  pcChannels=value.channels;setupControls();
  const onlineCount=Object.values(pcChannels).filter(x=>x==='CHROME_CONNECTED').length;
- $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(installed()?' · 사용 중인 확장 '+document.documentElement.dataset.onnuriExtension:'')+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,13)?' · 백제·삼원·지오팜·HMP 자동 로그인을 사용하려면 확장 0.9.13로 갱신하세요.':'');
+ $('device-feedback').textContent='이 PC 도매 연결 '+onlineCount+'/8곳'+(installed()?' · 사용 중인 확장 '+document.documentElement.dataset.onnuriExtension:'')+(value.enabled&&onlineCount<8?' · 남은 사이트의 Chrome 접근을 허용하세요.':'')+(installed()&&!extensionAtLeast(9,14)?' · 기존 탭 재사용과 자동 로그인 개선을 적용하려면 확장 0.9.14로 갱신하세요.':'');
  if(hosted)$('device-connect').textContent=value.enabled?(onlineCount===8?'연결 다시 확인':'남은 '+(8-onlineCount)+'곳 접근 허용'):'8개 도매 연결';
  if(hosted&&setupArmed&&!value.enabled){document.dispatchEvent(new Event('onnuri-resume-install'));return;}
  if(value.enabled&&onlineCount)armSetup(false);

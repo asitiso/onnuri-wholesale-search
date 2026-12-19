@@ -241,14 +241,45 @@ async function searchPage(query,deadline=Date.now()+25000,prepared=false,expecte
  }finally{trace('ended',{changed,stable,polls,max_sleep_ms:maxSleep,table_connected:table.isConnected,button_disabled:button.disabled,loading:!!button.querySelector('.q-spinner')||button.classList.contains('q-btn--loading'),loading_seen:loadingSeen,past_deadline:Date.now()>=deadline});observer.disconnect();loadingObserver.disconnect();}
  }catch(error){if(globalThis.__centralSearchJob===jobGuard)globalThis.__centralBaekjeReady=false;return fail(error==='CANCELLED'?'CANCELLED':error==='DEADLINE'?'TIMEOUT':'FETCH_FAILED',error==='CANCELLED'?'CANCELLED':error==='DEADLINE'?'DEADLINE':error==='QUERY_CHANGED'?'QUERY_CHANGED':error==='NOTICE_BLOCKED'?'READY_MISSING':'INJECTION_ERROR');}
 }
-async function getTab(fresh=false){const {baekjeTabId}=await chrome.storage.local.get('baekjeTabId');if(baekjeTabId){try{const t=await chrome.tabs.get(baekjeTabId);if(t.url?.startsWith('https://ibjp.co.kr/dist/'))return t;}catch{}}const t=await chrome.tabs.create({url:fresh?'about:blank':'https://ibjp.co.kr/dist/comOrd',active:false});await chrome.storage.local.set({baekjeTabId:t.id});if(fresh)return t;for(let i=0;i<40;i++){await new Promise(r=>setTimeout(r,150));const n=await chrome.tabs.get(t.id);if(n.status==='complete')return n;}throw Error('load');}
+async function getTab(fresh=false){
+ return getSupplierTab('BAEKJE',fresh);
+}
 async function resetTab(id){await new Promise((resolve,reject)=>{const timer=setTimeout(()=>{chrome.tabs.onUpdated.removeListener(listener);reject(Error('load'));},10000);function listener(tabId,info){if(tabId===id&&info.status==='complete'){clearTimeout(timer);chrome.tabs.onUpdated.removeListener(listener);resolve();}}chrome.tabs.onUpdated.addListener(listener);chrome.tabs.reload(id).catch(err=>{clearTimeout(timer);chrome.tabs.onUpdated.removeListener(listener);reject(err);});});}
-async function getSupplierTab(id,fresh=false){
- if(id==='BAEKJE')return getTab(fresh);
- const config=suppliers[id],stored=await chrome.storage.local.get(config.key);
- if(stored[config.key]){try{const tab=await chrome.tabs.get(stored[config.key]);const current=new URL(tab.url);if(current.origin===config.origin||(id==='THESHOP'&&current.origin==='https://www.shop.co.kr'&&current.pathname==='/front/intro/login'))return tab;}catch{}}
- const tab=await chrome.tabs.create({url:fresh&&id==='THESHOP'?'about:blank':config.url,active:false});
- await chrome.storage.local.set({[config.key]:tab.id});return tab;
+
+const openingTabs=new Map();
+const protectedPage=path=>/cart|basket|checkout|payment|settlement|mypage|register|signup|password|verify|otp|captcha/i.test(path);
+async function selectSupplierTab(id,fresh,windowId){
+ const config=suppliers[id];
+ const stored=(await chrome.storage.local.get(config.key))[config.key];
+ const patterns=[config.origin+'/*'];
+ if(id==='THESHOP')patterns.push('https://www.shop.co.kr/front/intro/login*');
+ const tabs=await chrome.tabs.query({url:patterns});
+ const eligible=tabs.filter(tab=>{
+  const url=new URL(tab.url);
+  if(protectedPage(url.pathname))return false;
+  if(url.origin!==config.origin)return id==='THESHOP'&&url.origin==='https://www.shop.co.kr'&&url.pathname==='/front/intro/login';
+  if(id==='BAEKJE')return url.pathname.startsWith('/dist/');
+  return true;
+ });
+ const rank=tab=>(tab.id===stored?8:0)+(tab.windowId===windowId?4:0)+(tab.url===config.url?2:0)+(tab.active?1:0);
+ eligible.sort((a,b)=>rank(b)-rank(a)||(b.lastAccessed||0)-(a.lastAccessed||0));
+ let tab=eligible[0];
+ if(!tab&&tabs.length){
+  if(Number.isInteger(windowId))return tabs[0];
+  throw failure('SUPPLIER_BUSY');
+ }
+ if(!tab){
+  const blank=fresh&&(id==='BAEKJE'||id==='THESHOP');
+  tab=await chrome.tabs.create({url:blank?'about:blank':config.url,active:false});
+ }
+ await chrome.storage.local.set({[config.key]:tab.id});
+ return tab;
+}
+async function getSupplierTab(id,fresh=false,windowId){
+ if(openingTabs.has(id))return openingTabs.get(id);
+ const task=selectSupplierTab(id,fresh,windowId);
+ openingTabs.set(id,task);
+ try{return await task;}finally{openingTabs.delete(id);}
 }
 function failure(code){const error=Error(code);error.code=code;return error;}
 async function quarantineTab(tabId){
@@ -256,7 +287,7 @@ async function quarantineTab(tabId){
  const owned=keys.filter(key=>stored[key]===tabId);
  if(!owned.length)return;
  await chrome.storage.local.remove(owned);
- try{await chrome.tabs.remove(tabId);}catch{/* Removed mapping prevents reuse even if closing fails. */}
+ // Leave the pharmacy's tab open after a failed navigation.
 }
 // Register before the action: ASP navigation removes the injected script.
 // A script error alone is never proof of a result; only a newly loaded document
@@ -503,7 +534,9 @@ async function collectSupplier(id,job){
  if(id==='SAMWON'&&owner){owner.samwonExpiresAt=deadline;owner.samwonTrace={stage:'SUPPLIER_TAB',mask:0,count:0};}
  try{
   if(job.wholesale_id!==id)throw failure('FETCH_FAILED');
-  const tab=await getSupplierTab(id,!!owner?.direct);if(owner?.cancelled||running.get(id)!==owner)throw failure('CANCELLED');if(owner)owner.tabId=tab.id;
+  const tab=owner?.preparedTab||await getSupplierTab(id,!!owner?.direct);
+  if(owner)owner.preparedTab=null;
+  if(owner?.cancelled||running.get(id)!==owner)throw failure('CANCELLED');if(owner)owner.tabId=tab.id;
   const queries=id==='BAEKJE'&&job.request.kind==='SALE'&&/^타이레놀정500mg/i.test(job.request.context?.name||'')?['타이레놀',...job.queries.filter(q=>q!=='타이레놀')]:job.queries;
   for(const query of queries){
    stage='query';
@@ -581,6 +614,7 @@ async function openStaffSearch(message,sender){
  const id=message.id,deadline=Date.now()+25000;
  const {tab,focusOnly}=await staffTab(id,sender.tab.windowId);
  if(focusOnly)return {status:'FOCUSED'};
+ if(await hasLoginForm(id,tab.id)&&!await tryDeviceLogin(id))return {status:'LOGIN_REQUIRED'};
  if(id==='THESHOP'){
   const url=new URL('/contents/search',suppliers.THESHOP.origin);
   url.searchParams.set('searchKey','all');url.searchParams.set('searchVal',message.query);

@@ -46,6 +46,8 @@ function officialLogin(origin,account){
  const action=button.getAttribute('formaction');
  if(action&&new URL(action,location.href).origin!==origin)return 'manual';
  if(!account)return 'ready';
+ if(fields[0].value&&fields[0].value.toLowerCase()!==account.user.toLowerCase())return 'manual';
+ if(password.value&&password.value!==account.password)return 'manual';
  const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;
  const user=geo?account.user.toUpperCase():account.user;
  for(const [node,value] of [[fields[0],user],[password,account.password]]){
@@ -58,21 +60,39 @@ function officialLogin(origin,account){
  return 'submitted';
 }
 
+async function hasLoginForm(id,tabId){
+ try{
+  const [probe]=await chrome.scripting.executeScript({
+   target:{tabId,frameIds:[0]},func:officialLogin,args:[loginOrigins[id],null]
+  });
+  return probe?.result==='ready';
+ }catch{return false;}
+}
+
+const signingIn=new Map();
 async function tryDeviceLogin(id){
+ if(signingIn.has(id))return signingIn.get(id);
+ const task=submitDeviceLogin(id);
+ signingIn.set(id,task);
+ try{return await task;}finally{signingIn.delete(id);}
+}
+
+async function submitDeviceLogin(id){
  const origin=loginOrigins[id],config=suppliers[id];
  const marker='loginPending/'+id;
  const saved=await chrome.storage.local.get([config.key,marker]);
  const tabId=saved[config.key];
  const owner=running.get(id);
+ const stop=reason=>{if(owner)owner.loginReason=reason;return false;};
  const current=()=>!owner?.cancelled&&running.get(id)===owner;
  if(!Number.isInteger(tabId)||!current())return false;
  // A successful search clears this marker. Only retry a prior failed submission
  // after a cooldown and a new employee search.
- if(typeof saved[marker]==='number'&&Date.now()-saved[marker]<300000)return false;
+ if(typeof saved[marker]==='number'&&Date.now()-saved[marker]<300000)return stop("WAIT");
  const target={tabId,frameIds:[0]};
  const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  try{
-  if(!await DeviceVault.registered(id))return false;
+  if(!await DeviceVault.registered(id))return stop("UNSAVED");
   let documentId;
   for(let i=0;i<12&&current();i++){
    const tab=await chrome.tabs.get(tabId);
@@ -81,13 +101,13 @@ async function tryDeviceLogin(id){
    if(check?.result==='ready'&&check.documentId){documentId=check.documentId;break;}
    await pause(250);
   }
-  if(!documentId||!current())return false;
+  if(!documentId||!current())return stop("FORM");
   const account=await DeviceVault.read(id);
   if(!account||!current())return false;
   await chrome.storage.local.set({[marker]:Date.now()});
   if(!current()){await chrome.storage.local.remove(marker);return false;}
   const [sent]=await chrome.scripting.executeScript({target:{tabId,documentIds:[documentId]},func:officialLogin,args:[origin,account]});
-  if(sent?.result==='manual'){await chrome.storage.local.remove(marker);return false;}
+  if(sent?.result==='manual'){await chrome.storage.local.remove(marker);return stop('MANUAL');}
   for(let i=0;i<18&&current();i++){
    await pause(400);
    try{
@@ -98,6 +118,6 @@ async function tryDeviceLogin(id){
     if(state?.result===true)return current();
    }catch{/* The old document can disappear during navigation. */}
   }
- }catch{/* Keep the login tab available for manual sign-in. */}
- return false;
+ }catch{return stop('ERROR');}
+ return stop('VERIFY');
 }
