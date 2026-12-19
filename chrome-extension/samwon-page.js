@@ -11,7 +11,7 @@ async function searchSamwonPage(query,deadline,request={},traceRound,expectedJob
  const progress=(stage,bits=0)=>{const mask=traceMask|bits;if(stage===traceStage&&mask===traceMask)return;traceStage=stage;traceMask=mask;try{const sent=chrome.runtime.sendMessage({kind:'samwon-progress',job_id:job?.id,round:traceRound,stage,mask});sent?.catch?.(()=>{});}catch{/* Diagnostics cannot change search. */}};
  progress('READY_CONTROLS',document.visibilityState==='visible'?1:0);
  let field,button,list;const ready=Date.now();
- do{if(stopped())return fail(stopped());field=document.querySelector('#P_SRH_KEY');button=document.querySelector('#f_srh_pharm button.search-btn');list=document.querySelector('#PD_PRODUCT_LIST');if(field&&button&&list)break;if(document.querySelector('input[type="password"]'))return fail('LOGIN_REQUIRED');await sleep(150);}while(Date.now()<deadline&&Date.now()-ready<3000);
+ do{if(stopped())return fail(stopped());if(document.querySelector('#P_H_PWD')?.getClientRects?.().length)return fail('LOGIN_REQUIRED');field=document.querySelector('#P_SRH_KEY');button=document.querySelector('#f_srh_pharm button.search-btn');list=document.querySelector('#PD_PRODUCT_LIST');if(field&&button&&list)break;if(document.querySelector('input[type="password"]'))return fail('LOGIN_REQUIRED');await sleep(150);}while(Date.now()<deadline&&Date.now()-ready<3000);
  if(stopped())return fail(stopped());if(!field||!button||button.disabled||!list)return fail('FETCH_FAILED');
  // A complete top-level document can still be fetching its default products.
  // Wait for that initial list before taking the baseline for our own search.
